@@ -1,0 +1,106 @@
+name: Workflow del ERP
+description: Crear el issue de seguimiento de un workflow del ERP Logístico.
+title: "[WF-XX] "
+labels: ["workflow"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Antes de crear el issue, comprueba que no existe ya uno para este workflow.
+        El Pull Request que lo resuelva debe incluir `Closes #<número>`.
+
+  - type: dropdown
+    id: workflow
+    attributes:
+      label: Workflow
+      description: Selecciona el workflow al que corresponde este issue.
+      options:
+        - WF-01 - Ingesta inicial y precios dinámicos
+        - WF-02 - Compras y facturación PDF
+        - WF-03 - Reaprovisionamiento interactivo con Telegram
+        - WF-04 - Devoluciones y reseñas con RAG
+        - WF-05 - Reporte ejecutivo diario
+        - WF-06 - Motor IA híbrido
+        - WF-ERR - Gestión de errores y rescate de DLQ
+        - WF-08 - Antifraude con Redis y Crypto
+        - WF-09 - Archivado MinIO y ZIP
+        - WF-10 - Albaranes foto/PDF
+        - WF-11 - Correos de proveedores por IMAP
+        - WF-12 - Escalado a GitHub/Trello y Compare Datasets
+        - WF-13 - Asistente interno con Chat Trigger y AI Agent
+    validations:
+      required: true
+
+  - type: dropdown
+    id: tipo
+    attributes:
+      label: Tipo
+      options:
+        - Principal
+        - Extra
+    validations:
+      required: true
+
+  - type: dropdown
+    id: responsable
+    attributes:
+      label: Responsable
+      options:
+        - Jorge
+        - Paola
+        - Nieto
+        - Ana
+        - Alejandro
+    validations:
+      required: true
+
+  - type: textarea
+    id: objetivo
+    attributes:
+      label: Objetivo
+      description: Explica qué debe conseguir el workflow.
+      placeholder: Describir el resultado esperado...
+    validations:
+      required: true
+
+  - type: textarea
+    id: criterios
+    attributes:
+      label: Criterios de aceptación
+      description: Una condición verificable por línea.
+      value: |
+        - [ ] El workflow se ejecuta correctamente en n8n.
+        - [ ] El resultado se persiste o publica donde corresponda.
+        - [ ] El JSON está exportado en workflows/.
+    validations:
+      required: true
+
+  - type: textarea
+    id: dependencias
+    attributes:
+      label: Dependencias
+      description: Otros workflows, servicios o datos necesarios.
+      placeholder: "Ninguna / depende de WF-..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidencias
+    attributes:
+      label: Evidencias esperadas
+      description: Qué debe poder revisar el profesor o el equipo.
+      value: |
+        - [ ] Captura o vídeo de la ejecución.
+        - [ ] JSON exportado en workflows/.
+        - [ ] Resultado en PostgreSQL, RabbitMQ o servicio correspondiente.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: definition_of_done
+    attributes:
+      label: Definition of Done
+      options:
+        - label: Sin secretos ni archivos .env en el repositorio.
+        - label: El workflow está probado en local.
+        - label: El Pull Request incluye Closes #<este issue>.
