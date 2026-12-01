@@ -6,8 +6,11 @@ body:
   - type: markdown
     attributes:
       value: |
-        Antes de crear el issue, comprueba que no existe ya uno para este workflow.
+        Esta plantilla debe permitir evaluar el workflow sin depender de explicaciones externas.
+        Antes de crearlo, comprueba que no existe ya un issue para el mismo workflow.
         El Pull Request que lo resuelva debe incluir `Closes #<número>`.
+
+        Evidencias mínimas: ejecución real de n8n, resultado persistido, ruta de error y JSON exportado.
 
   - type: dropdown
     id: workflow
@@ -55,11 +58,61 @@ body:
       required: true
 
   - type: textarea
+    id: contexto
+    attributes:
+      label: Contexto y alcance
+      description: Explica el problema de negocio, qué incluye este workflow y qué queda fuera.
+      placeholder: |
+        Contexto:
+        El ERP necesita...
+
+        Incluye:
+        - ...
+
+        No incluye:
+        - ...
+    validations:
+      required: true
+
+  - type: textarea
     id: objetivo
     attributes:
       label: Objetivo
-      description: Explica qué debe conseguir el workflow.
-      placeholder: Describir el resultado esperado...
+      description: Resultado concreto y verificable que debe conseguir el workflow.
+      placeholder: El workflow debe...
+    validations:
+      required: true
+
+  - type: textarea
+    id: entradas_salidas
+    attributes:
+      label: Entradas y salidas
+      description: Triggers, fuentes de datos, tablas, eventos, documentos o APIs afectadas.
+      placeholder: |
+        Entrada:
+        - Trigger: ...
+        - Datos: ...
+        - Servicios: ...
+
+        Salida:
+        - Tabla: ...
+        - Evento/cola: ...
+        - Documento/API: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: desarrollo
+    attributes:
+      label: Desarrollo esperado
+      description: Pasos y lógica que debe implementar el workflow.
+      placeholder: |
+        1. Recibir o leer...
+        2. Validar...
+        3. Transformar...
+        4. Persistir...
+        5. Gestionar errores...
+        6. Registrar resultado...
     validations:
       required: true
 
@@ -67,11 +120,25 @@ body:
     id: criterios
     attributes:
       label: Criterios de aceptación
-      description: Una condición verificable por línea.
-      value: |
-        - [ ] El workflow se ejecuta correctamente en n8n.
-        - [ ] El resultado se persiste o publica donde corresponda.
+      description: Condiciones verificables que debe cumplir la entrega.
+      placeholder: |
+        - [ ] Se procesa el caso principal.
+        - [ ] Los datos se guardan de forma idempotente.
+        - [ ] Los errores quedan registrados.
         - [ ] El JSON está exportado en workflows/.
+    validations:
+      required: true
+
+  - type: textarea
+    id: pruebas
+    attributes:
+      label: Casos de prueba
+      description: Incluye caso feliz, errores de validación y fallos de servicios.
+      placeholder: |
+        - Caso feliz: ...
+        - Dato inválido: ...
+        - Servicio no disponible: ...
+        - Ejecución repetida: ...
     validations:
       required: true
 
@@ -79,28 +146,44 @@ body:
     id: dependencias
     attributes:
       label: Dependencias
-      description: Otros workflows, servicios o datos necesarios.
-      placeholder: "Ninguna / depende de WF-..."
+      description: Otros workflows, servicios, tablas o datos necesarios.
+      placeholder: "Ninguna / depende de WF-... / requiere Ollama, Redis, MinIO..."
     validations:
       required: true
 
   - type: textarea
     id: evidencias
     attributes:
-      label: Evidencias esperadas
-      description: Qué debe poder revisar el profesor o el equipo.
-      value: |
-        - [ ] Captura o vídeo de la ejecución.
-        - [ ] JSON exportado en workflows/.
-        - [ ] Resultado en PostgreSQL, RabbitMQ o servicio correspondiente.
+      label: Evidencias verificables
+      description: Enlaces, consultas y resultados que permitan comprobar la ejecución.
+      placeholder: |
+        - Ejecución de n8n: URL o ID de ejecución
+        - SQL: consulta y resultado
+        - RabbitMQ: exchange, cola y payload
+        - Error/DLQ: prueba y resultado
+        - JSON: workflows/wf-XX-....json
+        - PR: enlace y Closes #<número>
     validations:
       required: true
+
+  - type: textarea
+    id: riesgos
+    attributes:
+      label: Riesgos y observaciones
+      description: Limitaciones, decisiones pendientes o dependencias externas.
+      placeholder: Ninguno / ...
+    validations:
+      required: false
 
   - type: checkboxes
     id: definition_of_done
     attributes:
       label: Definition of Done
       options:
-        - label: Sin secretos ni archivos .env en el repositorio.
-        - label: El workflow está probado en local.
+        - label: Los criterios de aceptación están verificados.
+        - label: Las pruebas se han ejecutado y documentado.
+        - label: Las evidencias están incluidas en el issue o en el PR.
+        - label: El JSON está exportado en workflows/.
+        - label: No hay secretos ni archivos .env en el repositorio.
         - label: El Pull Request incluye Closes #<este issue>.
+        - label: La documentación o el esquema se han actualizado si era necesario.
