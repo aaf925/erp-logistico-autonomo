@@ -4,7 +4,9 @@
 
 ## Issue relacionado
 
-Closes #<número>
+Closes #N
+
+<!-- Sustituye N por el número del issue, por ejemplo: Closes #12. -->
 
 ## Cambios realizados
 
@@ -31,4 +33,4 @@ Detalles de la prueba:
 - [ ] No se incluyen secretos ni archivos `.env`.
 - [ ] El JSON del workflow está exportado en `workflows/`.
 - [ ] Se ha actualizado la documentación o el esquema si era necesario.
-- [ ] El issue queda enlazado mediante `Closes #<número>`.
+- [ ] El issue queda enlazado mediante `Closes #N`.

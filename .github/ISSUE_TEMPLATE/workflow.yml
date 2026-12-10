@@ -185,5 +185,5 @@ body:
         - label: Las evidencias están incluidas en el issue o en el PR.
         - label: El JSON está exportado en workflows/.
         - label: No hay secretos ni archivos .env en el repositorio.
-        - label: El Pull Request incluye Closes #<este issue>.
+        - label: "El Pull Request incluye `Closes #N`."
         - label: La documentación o el esquema se han actualizado si era necesario.
