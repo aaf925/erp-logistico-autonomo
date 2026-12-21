@@ -1,0 +1,821 @@
+{
+  "name": "WF-ERR - Gestión de errores y rescate de DLQ",
+  "nodes": [
+    {
+      "parameters": {
+        "queue": "erp.eventos.dlq",
+        "options": {
+          "acknowledge": "executionFinishesSuccessfully",
+          "jsonParseBody": false,
+          "onlyContent": false,
+          "parallelMessages": 1
+        }
+      },
+      "type": "n8n-nodes-base.rabbitmqTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "afcf3444-9387-41c3-8d71-fcda6c850442",
+      "name": "RabbitMQ Trigger",
+      "credentials": {
+        "rabbitmq": {
+          "id": "unTeloaop0BPYYxQ",
+          "name": "RabbitMQ account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const item = $input.item.json;\nconst fields = item.fields || {};\nconst headers = item.properties?.headers || {};\nconst rawContent = item.content ?? '';\n\n// 1. Parseo seguro (soporta JSON válido y payload no JSON)\nlet parsedPayload = null;\nlet isJson = false;\n\nif (typeof rawContent === 'string') {\n  try {\n    const parsed = JSON.parse(rawContent);\n    if (parsed !== null && typeof parsed === 'object') {\n      parsedPayload = parsed;\n      isJson = true;\n    }\n  } catch (e) {\n    isJson = false;\n  }\n} else if (rawContent && typeof rawContent === 'object') {\n  parsedPayload = rawContent;\n  isJson = true;\n}\n\n// 2. Extracción de metadatos solicitados\nconst eventId =\n  parsedPayload?.event_id ??\n  parsedPayload?.eventId ??\n  headers['event_id'] ??\n  null;\n\nconst eventType =\n  parsedPayload?.event_type ??\n  parsedPayload?.eventType ??\n  fields.routingKey ??\n  'desconocido';\n\nconst xDeath = headers['x-death'] ?? null;\nconst rawRetry = headers['x-retry-count'];\nconst parsedRetry = Number(rawRetry);\nconst xRetryCount =\n  rawRetry !== undefined && rawRetry !== null && !Number.isNaN(parsedRetry)\n    ? parsedRetry\n    : 0;\n\n// 3. Motivo y clasificación (validation | transient | unknown)\nconst deathReason =\n  Array.isArray(xDeath) && xDeath.length > 0 ? xDeath[0]?.reason : null;\n\nconst motivoTexto = String(\n  parsedPayload?.error ??\n  parsedPayload?.error_message ??\n  parsedPayload?.motivo ??\n  parsedPayload?.reason ??\n  headers['x-error-reason'] ??\n  deathReason ??\n  (!isJson ? 'Payload no es JSON válido' : 'Sin motivo especificado')\n);\n\nconst textoClasificacion = `${motivoTexto} ${deathReason || ''}`.toLowerCase();\n\nlet categoriaError = 'unknown';\nif (!isJson) {\n  categoriaError = 'validation';\n} else if (\n  /timeout|timed out|econnrefused|econnreset|etimedout|network|connection|temporar|unavailable|502|503|504|429|rate limit|deadlock|busy|retry|expired|ttl/.test(\n    textoClasificacion\n  )\n) {\n  categoriaError = 'transient';\n} else if (\n  /invalid|inválido|invalido|validation|validación|validacion|schema|missing|required|faltante|malformed|json|format|formato|400|422|stock insuficiente|negativo|syntax|campo/.test(\n    textoClasificacion\n  )\n) {\n  categoriaError = 'validation';\n}\n\n// 4. Campos listos para PostgreSQL (log_errores) y Telegram\nconst colaOrigen =\n  Array.isArray(xDeath) && xDeath.length > 0 && xDeath[0]?.queue\n    ? xDeath[0].queue\n    : fields.routingKey || 'erp.eventos.dlq';\n\nconst origen = `${colaOrigen} (${eventType})`.slice(0, 150);\n\nconst detalleError =\n  `[${categoriaError}] ${motivoTexto} | ` +\n  `event_id: ${eventId ?? 'sin_event_id'} | ` +\n  `x-retry-count: ${xRetryCount} | ` +\n  `x-death: ${xDeath ? 'presente' : 'ausente'}`;\n\nconst rawString =\n  typeof rawContent === 'string' ? rawContent : JSON.stringify(rawContent);\n\nconst payloadJson = {\n  event_id: eventId,\n  event_type: eventType,\n  categoria_error: categoriaError,\n  is_json: isJson,\n  payload_original: isJson ? parsedPayload : rawString,\n  raw_content: rawString,\n  routing_key: fields.routingKey || 'erp.eventos',\n  exchange: fields.exchange || 'erp.dlx',\n  x_death: xDeath,\n  x_retry_count: xRetryCount,\n  headers: {\n    ...headers,\n    'x-retry-count': xRetryCount,\n    ...(xDeath !== null ? { 'x-death': xDeath } : {}),\n  },\n};\n\nconst resumen =\n  rawString.length > 200 ? `${rawString.slice(0, 200)}...` : rawString;\n\nreturn {\n  json: {\n    workflow_nombre: 'WF-ERR',\n    origen,\n    categoria_error: categoriaError,\n    motivo: motivoTexto,\n    detalle_error: detalleError,\n    payload_json: payloadJson,\n    resuelto: false,\n    event_id: eventId,\n    event_type: eventType,\n    x_retry_count: xRetryCount,\n    resumen,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "c6b53910-cb59-4fa6-8e57-01eccbad55c1",
+      "name": "Extraer y clasificar error"
+    },
+    {
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "list",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "value": "log_errores",
+          "mode": "list",
+          "cachedResultName": "log_errores"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "resuelto": false,
+            "workflow_nombre": "={{ $json.workflow_nombre }}",
+            "origen": "={{ $json.origen }}",
+            "detalle_error": "={{ $json.detalle_error }}",
+            "payload_json": "={{ $json.payload_json }}"
+          },
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": [
+            {
+              "id": "id",
+              "displayName": "id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "workflow_nombre",
+              "displayName": "workflow_nombre",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "origen",
+              "displayName": "origen",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "detalle_error",
+              "displayName": "detalle_error",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "payload_json",
+              "displayName": "payload_json",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "resuelto",
+              "displayName": "resuelto",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "fecha_error",
+              "displayName": "fecha_error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        448,
+        0
+      ],
+      "id": "7074e2c7-14ab-4134-89cc-2c10caf454f2",
+      "name": "Insertar en log_errores",
+      "credentials": {
+        "postgres": {
+          "id": "gO3NKQgKERWfJunK",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "=🚨 Alerta WF-ERR (DLQ)\nID log: {{ $json.id }}\nOrigen: {{ $json.origen }}\nCategoría: {{ $('Extraer y clasificar error').item.json.categoria_error }}\nMotivo: {{ $('Extraer y clasificar error').item.json.motivo }}\nReintentos: {{ $('Extraer y clasificar error').item.json.x_retry_count }}\nResumen: {{ $('Extraer y clasificar error').item.json.resumen }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        672,
+        0
+      ],
+      "id": "89dbe027-e750-4562-bb5d-c6be65185ba6",
+      "name": "Notificar alerta Telegram",
+      "webhookId": "72ed6e3c-a1e6-4260-80e5-c0c80f869384",
+      "credentials": {
+        "telegramApi": {
+          "id": "5spex2LeBVTU9ezY",
+          "name": "Telegram account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wf-err-rescate",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        208
+      ],
+      "id": "a2735a92-cf57-4b95-9100-c85ffd8ecda9",
+      "name": "Webhook rescate manual",
+      "webhookId": "846f90c7-f3a4-4e3a-9564-42c338117445"
+    },
+    {
+      "parameters": {
+        "operation": "select",
+        "schema": {
+          "__rl": true,
+          "mode": "list",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "value": "log_errores",
+          "mode": "list",
+          "cachedResultName": "log_errores"
+        },
+        "limit": 1,
+        "where": {
+          "values": [
+            {
+              "column": "id",
+              "value": "={{ Number($json.body?.log_id ?? $json.log_id) || -1 }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        224,
+        208
+      ],
+      "id": "0cc1ad7c-6d41-4f60-b23e-7ae2e89a68fd",
+      "name": "Buscar registro en log_errores",
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "gO3NKQgKERWfJunK",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "25b574a1-15f8-4564-af61-af11c9076492",
+              "leftValue": "={{ $json.valido }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        672,
+        208
+      ],
+      "id": "3ac7caf7-a874-4b22-89a4-b92a55a942ca",
+      "name": "¿Rescate válido?"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const webhookData = $('Webhook rescate manual').item.json || {};\nconst body = webhookData.body && typeof webhookData.body === 'object'\n  ? webhookData.body\n  : webhookData;\n\nconst logId = Number(body.log_id);\nconst accion = String(body.accion ?? 'reintentar').toLowerCase().trim();\nconst row = $input.item.json || {};\n\n// 1. Validar entrada\nif (!Number.isInteger(logId) || logId <= 0) {\n  return {\n    json: {\n      valido: false,\n      estado: 'entrada_invalida',\n      status_code: 400,\n      requiere_revision_manual: false,\n      log_id: body.log_id ?? null,\n      mensaje: 'Debes indicar un log_id numérico válido.',\n    },\n  };\n}\n\nif (accion !== 'reintentar') {\n  return {\n    json: {\n      valido: false,\n      estado: 'accion_invalida',\n      status_code: 400,\n      requiere_revision_manual: false,\n      log_id: logId,\n      mensaje: `Acción no soportada: \"${accion}\". Usa \"reintentar\".`,\n    },\n  };\n}\n\n// 2. Comprobar que el registro existe en log_errores\nif (!row || !row.id) {\n  return {\n    json: {\n      valido: false,\n      estado: 'no_encontrado',\n      status_code: 404,\n      requiere_revision_manual: false,\n      log_id: logId,\n      mensaje: `No existe ningún registro en log_errores con log_id ${logId}.`,\n    },\n  };\n}\n\n// 3. Comprobar que no está ya resuelto\nif (row.resuelto === true) {\n  return {\n    json: {\n      valido: false,\n      estado: 'ya_resuelto',\n      status_code: 409,\n      requiere_revision_manual: false,\n      log_id: Number(row.id),\n      origen: row.origen,\n      mensaje: `El registro ${row.id} ya está marcado como resuelto. No se republica.`,\n    },\n  };\n}\n\n// 4. Extraer payload original y comprobar límite de reintentos\nlet payloadJson = row.payload_json;\nif (typeof payloadJson === 'string') {\n  try {\n    payloadJson = JSON.parse(payloadJson);\n  } catch (e) {\n    payloadJson = { raw_content: payloadJson };\n  }\n}\npayloadJson = payloadJson && typeof payloadJson === 'object' ? payloadJson : {};\n\nconst rawRetry =\n  payloadJson.x_retry_count ??\n  payloadJson.headers?.['x-retry-count'] ??\n  0;\nconst currentRetry = Number.isNaN(Number(rawRetry)) ? 0 : Number(rawRetry);\nconst nextRetry = currentRetry + 1;\nconst LIMITE_REINTENTOS = 3; // Permite reintentos 1 y 2; en el 3.º bloquea y pide revisión manual\n\nif (nextRetry >= LIMITE_REINTENTOS) {\n  return {\n    json: {\n      valido: false,\n      estado: 'limite_reintentos_superado',\n      status_code: 422,\n      requiere_revision_manual: true,\n      log_id: Number(row.id),\n      origen: row.origen,\n      detalle_error: row.detalle_error,\n      current_retry_count: currentRetry,\n      next_retry_count: nextRetry,\n      mensaje: `El registro ${row.id} alcanza el límite de reintentos (${nextRetry}/${LIMITE_REINTENTOS}). No se republica; requiere revisión manual.`,\n    },\n  };\n}\n\n// 5. Preparar payload limpio para republicar en erp.eventos\nlet payloadToPublish = '';\nif (typeof payloadJson.raw_content === 'string') {\n  payloadToPublish = payloadJson.raw_content;\n} else if (payloadJson.payload_original !== undefined) {\n  payloadToPublish =\n    typeof payloadJson.payload_original === 'string'\n      ? payloadJson.payload_original\n      : JSON.stringify(payloadJson.payload_original);\n} else {\n  payloadToPublish = JSON.stringify(payloadJson);\n}\n\nreturn {\n  json: {\n    valido: true,\n    estado: 'listo_para_rescate',\n    status_code: 200,\n    requiere_revision_manual: false,\n    log_id: Number(row.id),\n    origen: row.origen,\n    event_id: payloadJson.event_id ?? null,\n    event_type: payloadJson.event_type ?? 'desconocido',\n    current_retry_count: currentRetry,\n    next_retry_count: nextRetry,\n    payload_to_publish: payloadToPublish,\n    mensaje: `Registro ${row.id} validado para republicar en erp.eventos (reintento ${nextRetry}).`,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        208
+      ],
+      "id": "f6a6c8e4-a711-4468-a720-a89ae6a584b9",
+      "name": "Validar rescate y reintentos"
+    },
+    {
+      "parameters": {
+        "queue": "erp.eventos",
+        "sendInputData": false,
+        "message": "={{ $json.payload_to_publish }}",
+        "options": {
+          "arguments": {
+            "argument": [
+              {
+                "key": "x-dead-letter-exchange",
+                "value": "erp.dlx"
+              },
+              {
+                "key": "x-dead-letter-routing-key",
+                "value": "erp.eventos"
+              }
+            ]
+          },
+          "headers": {
+            "header": [
+              {
+                "key": "x-retry-count",
+                "value": "={{ $json.next_retry_count }}"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.rabbitmq",
+      "typeVersion": 1.2,
+      "position": [
+        944,
+        112
+      ],
+      "id": "36621960-c216-46de-a316-85434a5eb168",
+      "name": "Republicar en erp.eventos",
+      "credentials": {
+        "rabbitmq": {
+          "id": "unTeloaop0BPYYxQ",
+          "name": "RabbitMQ account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "schema": {
+          "__rl": true,
+          "mode": "list",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "value": "log_errores",
+          "mode": "list",
+          "cachedResultName": "log_errores"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "resuelto": true,
+            "id": "={{ $('Validar rescate y reintentos').item.json.log_id }}"
+          },
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": [
+            {
+              "id": "id",
+              "displayName": "id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "workflow_nombre",
+              "displayName": "workflow_nombre",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "origen",
+              "displayName": "origen",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "detalle_error",
+              "displayName": "detalle_error",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "payload_json",
+              "displayName": "payload_json",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true,
+              "removed": true
+            },
+            {
+              "id": "resuelto",
+              "displayName": "resuelto",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "fecha_error",
+              "displayName": "fecha_error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        1168,
+        112
+      ],
+      "id": "bdbd492f-b6c0-4410-bd41-c93539b4b768",
+      "name": "Marcar registro como resuelto",
+      "credentials": {
+        "postgres": {
+          "id": "gO3NKQgKERWfJunK",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{\n  {\n    ok: true,\n    estado: \"rescatado\",\n    log_id: $('Validar rescate y reintentos').item.json.log_id,\n    cola_destino: \"erp.eventos\",\n    x_retry_count: $('Validar rescate y reintentos').item.json.next_retry_count,\n    resuelto: true,\n    mensaje: \"Mensaje republicado en erp.eventos y marcado como resuelto.\"\n  }\n}}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1392,
+        112
+      ],
+      "id": "2b1d46e4-e062-4111-a43c-9cf7771c1c67",
+      "name": "Responder rescate OK"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "3b24e624-70c0-4bea-9b52-ec62bfa316dc",
+              "leftValue": "={{ $json.requiere_revision_manual }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        944,
+        368
+      ],
+      "id": "a0c2f15e-d196-4418-a719-59e46a8418df",
+      "name": "¿Superó límite de reintentos?"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "=⚠️ Revisión manual requerida (WF-ERR) ID log: {{ $json.log_id }} Origen: {{ $json.origen }} Motivo: {{ $json.mensaje }} Detalle: {{ $json.detalle_error }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1168,
+        272
+      ],
+      "id": "ce0ab551-dce7-4acb-916c-47bbbefb8714",
+      "name": "Avisar revisión manual Telegram",
+      "webhookId": "71fce4e6-da65-4899-ac19-ebf901f0511a",
+      "credentials": {
+        "telegramApi": {
+          "id": "5spex2LeBVTU9ezY",
+          "name": "Telegram account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{\n  {\n    ok: false,\n    estado: $('Validar rescate y reintentos').item.json.estado,\n    log_id: $('Validar rescate y reintentos').item.json.log_id,\n    requiere_revision_manual: $('Validar rescate y reintentos').item.json.requiere_revision_manual,\n    mensaje: $('Validar rescate y reintentos').item.json.mensaje\n  }\n}}",
+        "options": {
+          "responseCode": "={{ $('Validar rescate y reintentos').item.json.status_code || 400 }}"
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1440,
+        272
+      ],
+      "id": "926c47a3-46c7-40ac-8ca6-cf6d34d03bd7",
+      "name": "Responder rescate rechazado"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        464
+      ],
+      "id": "b2cc87db-7104-40e6-a7ed-a14b7c4942c7",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "list",
+          "value": "public"
+        },
+        "table": {
+          "__rl": true,
+          "value": "log_errores",
+          "mode": "list",
+          "cachedResultName": "log_errores"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "resuelto": false,
+            "workflow_nombre": "={{ $json.workflow?.name || 'WF-ERR' }}",
+            "origen": "={{ 'error_interno (' + ($json.execution?.lastNodeExecuted || 'desconocido') + ')' }}",
+            "detalle_error": "={{ $json.execution?.error?.message || 'Error interno no controlado en WF-ERR' }}",
+            "payload_json": "={{ { execution_id: $json.execution?.id ?? null, workflow_id: $json.workflow?.id ?? null, last_node: $json.execution?.lastNodeExecuted ?? null, error: $json.execution?.error ?? null } }}"
+          },
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": [
+            {
+              "id": "id",
+              "displayName": "id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "workflow_nombre",
+              "displayName": "workflow_nombre",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "origen",
+              "displayName": "origen",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "detalle_error",
+              "displayName": "detalle_error",
+              "required": true,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "payload_json",
+              "displayName": "payload_json",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "resuelto",
+              "displayName": "resuelto",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "fecha_error",
+              "displayName": "fecha_error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        224,
+        464
+      ],
+      "id": "58d7c103-c87c-4887-aa51-8dc39854ba46",
+      "name": "Registrar error interno WF-ERR",
+      "credentials": {
+        "postgres": {
+          "id": "gO3NKQgKERWfJunK",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "RabbitMQ Trigger": {
+      "main": [
+        [
+          {
+            "node": "Extraer y clasificar error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraer y clasificar error": {
+      "main": [
+        [
+          {
+            "node": "Insertar en log_errores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insertar en log_errores": {
+      "main": [
+        [
+          {
+            "node": "Notificar alerta Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook rescate manual": {
+      "main": [
+        [
+          {
+            "node": "Buscar registro en log_errores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar registro en log_errores": {
+      "main": [
+        [
+          {
+            "node": "Validar rescate y reintentos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar rescate y reintentos": {
+      "main": [
+        [
+          {
+            "node": "¿Rescate válido?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Rescate válido?": {
+      "main": [
+        [
+          {
+            "node": "Republicar en erp.eventos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "¿Superó límite de reintentos?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Republicar en erp.eventos": {
+      "main": [
+        [
+          {
+            "node": "Marcar registro como resuelto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Marcar registro como resuelto": {
+      "main": [
+        [
+          {
+            "node": "Responder rescate OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Superó límite de reintentos?": {
+      "main": [
+        [
+          {
+            "node": "Avisar revisión manual Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder rescate rechazado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Avisar revisión manual Telegram": {
+      "main": [
+        [
+          {
+            "node": "Responder rescate rechazado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Registrar error interno WF-ERR",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "Yhe88s700RXBRUmb",
+    "callerPolicy": "workflowsFromSameOwner",
+    "executionTimeout": -1,
+    "availableInMCP": false
+  },
+  "versionId": "409464a1-72c4-47ee-a64d-28c3378a2333",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "13e4ce7b480c3a82a77be79d6c7a1e447fdba510603fedf1f95656bf42d8c756"
+  },
+  "nodeGroups": [],
+  "id": "Yhe88s700RXBRUmb",
+  "tags": []
+}
