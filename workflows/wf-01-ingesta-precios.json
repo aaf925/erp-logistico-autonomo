@@ -1,0 +1,363 @@
+{
+  "name": "WF-01 - Ingesta inicial y precios dinámicos",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "wf01-manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        180,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "id": "wf01-schedule-trigger",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        180,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.CATALOGO_API_URL || 'http://api:8000/catalogo' }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "id": "wf01-http-catalogo",
+      "name": "HTTP Request - Obtener catalogo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        260
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst url = $env.CATALOGO_API_URL || 'http://api:8000/catalogo';\n\nif (!items || items.length === 0) {\n  return [{\n    json: {\n      _ruta: 'error',\n      _tipo: 'error_fuente',\n      origen: 'fuente_catalogo',\n      detalle_error: 'La fuente de catálogo no devolvió respuesta',\n      payload_json: { url }\n    }\n  }];\n}\n\nconst first = items[0].json ?? {};\n\nif (first.error) {\n  const msg = typeof first.error === 'string'\n    ? first.error\n    : (first.error.message || JSON.stringify(first.error));\n  return [{\n    json: {\n      _ruta: 'error',\n      _tipo: 'error_fuente',\n      origen: 'fuente_catalogo',\n      detalle_error: `Error al consultar la fuente de catálogo: ${msg}`,\n      payload_json: { url, error: first.error }\n    }\n  }];\n}\n\nconst statusCode = typeof first.statusCode === 'number' ? first.statusCode : 200;\nif (statusCode < 200 || statusCode >= 300) {\n  return [{\n    json: {\n      _ruta: 'error',\n      _tipo: 'error_fuente',\n      origen: 'fuente_catalogo',\n      detalle_error: `La fuente de catálogo respondió con HTTP ${statusCode}`,\n      payload_json: { url, statusCode, body: first.body ?? null }\n    }\n  }];\n}\n\nlet rawBody = Object.prototype.hasOwnProperty.call(first, 'body') ? first.body : first;\nif (typeof rawBody === 'string') {\n  const trimmed = rawBody.trim();\n  if (trimmed === '') {\n    rawBody = [];\n  } else {\n    try {\n      rawBody = JSON.parse(trimmed);\n    } catch (e) {\n      return [{\n        json: {\n          _ruta: 'error',\n          _tipo: 'error_fuente',\n          origen: 'fuente_catalogo',\n          detalle_error: 'La respuesta de la fuente de catálogo no es JSON válido',\n          payload_json: { url, statusCode, body: rawBody }\n        }\n      }];\n    }\n  }\n}\n\nlet productos = null;\nif (Array.isArray(rawBody)) {\n  productos = rawBody;\n} else if (rawBody && typeof rawBody === 'object') {\n  if (Array.isArray(rawBody.productos)) {\n    productos = rawBody.productos;\n  } else if (Array.isArray(rawBody.data)) {\n    productos = rawBody.data;\n  } else if (Array.isArray(rawBody.items)) {\n    productos = rawBody.items;\n  }\n}\n\nif (!Array.isArray(productos)) {\n  return [{\n    json: {\n      _ruta: 'error',\n      _tipo: 'error_fuente',\n      origen: 'fuente_catalogo',\n      detalle_error: 'Formato inválido de la fuente de catálogo: se esperaba una lista de productos',\n      payload_json: { url, statusCode, body: rawBody }\n    }\n  }];\n}\n\nif (productos.length === 0) {\n  return [{\n    json: {\n      _ruta: 'vacio',\n      _tipo: 'fuente_vacia',\n      _resultado_tipo: 'fuente_vacia',\n      mensaje: 'La fuente de productos devolvió un lote vacío'\n    }\n  }];\n}\n\nfunction normalizeText(value, maxLen) {\n  if (value === null || value === undefined || typeof value === 'boolean' || typeof value === 'object') {\n    return null;\n  }\n  const normalized = String(value).trim().replace(/\\s+/g, ' ');\n  if (!normalized) return null;\n  return normalized.slice(0, maxLen);\n}\n\nfunction parseNumeric(value, { integer = false } = {}) {\n  if (value === null || value === undefined || typeof value === 'boolean' || typeof value === 'object') {\n    return { ok: false, reason: 'valor ausente o tipo no numérico' };\n  }\n  let num;\n  if (typeof value === 'number') {\n    num = value;\n  } else if (typeof value === 'string') {\n    const clean = value.trim().replace(',', '.');\n    if (!/^-?\\d+(\\.\\d+)?$/.test(clean)) {\n      return { ok: false, reason: 'valor no numérico' };\n    }\n    num = Number(clean);\n  } else {\n    return { ok: false, reason: 'valor no numérico' };\n  }\n  if (!Number.isFinite(num)) {\n    return { ok: false, reason: 'valor numérico inválido' };\n  }\n  if (num < 0) {\n    return { ok: false, reason: 'valor negativo no permitido' };\n  }\n  if (integer && !Number.isInteger(num)) {\n    return { ok: false, reason: 'debe ser un entero' };\n  }\n  return { ok: true, value: integer ? num : Math.round(num * 100) / 100 };\n}\n\nconst seenExternalIds = new Set();\nconst output = [];\n\nfor (let i = 0; i < productos.length; i++) {\n  const row = productos[i];\n  const errors = [];\n\n  if (!row || typeof row !== 'object' || Array.isArray(row)) {\n    output.push({\n      json: {\n        _ruta: 'error',\n        _tipo: 'invalido',\n        origen: 'validacion_producto',\n        detalle_error: 'Registro con estructura inválida (se esperaba un objeto JSON)',\n        payload_json: { fila: i + 1, registro: row ?? null }\n      }\n    });\n    continue;\n  }\n\n  const externalId = normalizeText(row.external_id, 100);\n  const nombre = normalizeText(row.nombre, 200);\n  const categoria = normalizeText(row.categoria, 120);\n  const precioRes = parseNumeric(row.precio, { integer: false });\n  const stockRes = parseNumeric(row.stock, { integer: true });\n  const stockMinRes = parseNumeric(row.stock_minimo, { integer: true });\n\n  if (!externalId) errors.push('external_id obligatorio o vacío');\n  if (!nombre) errors.push('nombre obligatorio o vacío');\n  if (!categoria) errors.push('categoria obligatoria o vacía');\n  if (!precioRes.ok) errors.push(`precio inválido (${precioRes.reason})`);\n  if (!stockRes.ok) errors.push(`stock inválido (${stockRes.reason})`);\n  if (!stockMinRes.ok) errors.push(`stock_minimo inválido (${stockMinRes.reason})`);\n\n  if (externalId && seenExternalIds.has(externalId)) {\n    errors.push(`external_id duplicado dentro del mismo lote (${externalId})`);\n  }\n\n  if (errors.length > 0) {\n    output.push({\n      json: {\n        _ruta: 'error',\n        _tipo: 'invalido',\n        origen: 'validacion_producto',\n        detalle_error: errors.join('; '),\n        payload_json: { fila: i + 1, registro: row }\n      }\n    });\n    continue;\n  }\n\n  seenExternalIds.add(externalId);\n  output.push({\n    json: {\n      _ruta: 'upsert',\n      _tipo: 'valido',\n      external_id: externalId,\n      nombre,\n      categoria,\n      precio: precioRes.value,\n      stock: stockRes.value,\n      stock_minimo: stockMinRes.value\n    }\n  });\n}\n\nreturn output;"
+      },
+      "id": "wf01-code-validar",
+      "name": "Code - Validar y normalizar lote",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        700,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-upsert",
+                    "leftValue": "={{ $json._ruta }}",
+                    "rightValue": "upsert",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Validos"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-error",
+                    "leftValue": "={{ $json._ruta }}",
+                    "rightValue": "error",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Errores"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "cond-vacio",
+                    "leftValue": "={{ $json._ruta }}",
+                    "rightValue": "vacio",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Fuente vacia"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "wf01-switch-ruta",
+      "name": "Switch - Clasificar registros",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        960,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO productos (\n  external_id,\n  nombre,\n  categoria,\n  precio,\n  stock,\n  stock_minimo,\n  ultima_actualizacion\n)\nVALUES (\n  '{{ String($json.external_id).replace(/'/g, \"''\") }}',\n  '{{ String($json.nombre).replace(/'/g, \"''\") }}',\n  '{{ String($json.categoria).replace(/'/g, \"''\") }}',\n  {{ $json.precio }},\n  {{ $json.stock }},\n  {{ $json.stock_minimo }},\n  CURRENT_TIMESTAMP\n)\nON CONFLICT (external_id) DO UPDATE SET\n  nombre = EXCLUDED.nombre,\n  categoria = EXCLUDED.categoria,\n  precio = EXCLUDED.precio,\n  stock = EXCLUDED.stock,\n  stock_minimo = EXCLUDED.stock_minimo,\n  ultima_actualizacion = CURRENT_TIMESTAMP\nRETURNING\n  id,\n  external_id,\n  nombre,\n  categoria,\n  precio,\n  stock,\n  stock_minimo,\n  ultima_actualizacion,\n  (xmax = 0) AS es_nuevo,\n  'upsert' AS _resultado_tipo;"
+      },
+      "id": "wf01-pg-upsert",
+      "name": "Postgres - Upsert producto",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1240,
+        120
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO log_errores (\n  workflow_nombre,\n  origen,\n  detalle_error,\n  payload_json\n)\nVALUES (\n  'WF-01',\n  '{{ String($json.origen).replace(/'/g, \"''\") }}',\n  '{{ String($json.detalle_error).replace(/'/g, \"''\") }}',\n  '{{ JSON.stringify($json.payload_json ?? {}).replace(/'/g, \"''\") }}'::jsonb\n)\nRETURNING\n  id AS log_error_id,\n  workflow_nombre,\n  origen,\n  detalle_error,\n  fecha_error,\n  '{{ String($json._tipo || \"invalido\").replace(/'/g, \"''\") }}' AS _resultado_tipo;"
+      },
+      "id": "wf01-pg-log-error",
+      "name": "Postgres - Registrar error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1240,
+        300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 3
+      },
+      "id": "wf01-merge",
+      "name": "Merge - Consolidar resultados",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1520,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nlet insertados = 0;\nlet actualizados = 0;\nlet rechazados = 0;\nlet erroresFuente = 0;\nlet fuenteVacia = false;\nconst detallesErrores = [];\n\nfor (const item of items) {\n  const data = item.json ?? {};\n  if (data.error) {\n    rechazados += 1;\n    detallesErrores.push(typeof data.error === 'string' ? data.error : (data.error.message || JSON.stringify(data.error)));\n    continue;\n  }\n\n  const tipo = data._resultado_tipo;\n  if (tipo === 'upsert') {\n    if (data.es_nuevo === true) {\n      insertados += 1;\n    } else {\n      actualizados += 1;\n    }\n  } else if (tipo === 'invalido') {\n    rechazados += 1;\n    if (data.detalle_error) detallesErrores.push(data.detalle_error);\n  } else if (tipo === 'error_fuente') {\n    erroresFuente += 1;\n    if (data.detalle_error) detallesErrores.push(data.detalle_error);\n  } else if (tipo === 'fuente_vacia') {\n    fuenteVacia = true;\n  }\n}\n\nlet estado = 'ok';\nif (erroresFuente > 0) {\n  estado = 'error_fuente';\n} else if (fuenteVacia) {\n  estado = 'fuente_vacia';\n} else if (rechazados > 0 && (insertados > 0 || actualizados > 0)) {\n  estado = 'parcial';\n} else if (rechazados > 0) {\n  estado = 'rechazado';\n}\n\nreturn [{\n  json: {\n    workflow: 'WF-01',\n    estado,\n    insertados,\n    actualizados,\n    rechazados,\n    errores_fuente: erroresFuente,\n    total_procesados: insertados + actualizados + rechazados,\n    errores: detallesErrores,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "wf01-code-resumen",
+      "name": "Code - Resumen de ejecucion",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        260
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "wf01-error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        180,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO log_errores (workflow_nombre, origen, detalle_error, payload_json)\nVALUES (\n  'WF-01',\n  '{{ String($json.execution?.lastNodeExecuted ?? \"error_interno\").replace(/'/g, \"''\") }}',\n  '{{ String($json.execution?.error?.message ?? \"Error interno desconocido\").replace(/'/g, \"''\") }}',\n  '{{ JSON.stringify($json).replace(/'/g, \"''\") }}'::jsonb\n);"
+      },
+      "id": "wf01-pg-log-error-interno",
+      "name": "Postgres - Log error interno WF-01",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        440,
+        620
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Obtener catalogo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Obtener catalogo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Obtener catalogo": {
+      "main": [
+        [
+          {
+            "node": "Code - Validar y normalizar lote",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Validar y normalizar lote": {
+      "main": [
+        [
+          {
+            "node": "Switch - Clasificar registros",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch - Clasificar registros": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Upsert producto",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Postgres - Registrar error",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Merge - Consolidar resultados",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Postgres - Upsert producto": {
+      "main": [
+        [
+          {
+            "node": "Merge - Consolidar resultados",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres - Registrar error": {
+      "main": [
+        [
+          {
+            "node": "Merge - Consolidar resultados",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge - Consolidar resultados": {
+      "main": [
+        [
+          {
+            "node": "Code - Resumen de ejecucion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Log error interno WF-01",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
