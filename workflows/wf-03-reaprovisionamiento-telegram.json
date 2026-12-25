@@ -1,0 +1,360 @@
+{
+  "name": "WF-03 - Reaprovisionamiento interactivo con Telegram",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "id": "wf03-schedule",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  p.id,\n  p.nombre,\n  p.stock,\n  p.stock_minimo,\n  GREATEST(p.stock_minimo * 2 - p.stock, 1) AS cantidad_sugerida\nFROM productos p\nWHERE p.stock <= p.stock_minimo\n  AND NOT EXISTS (\n    SELECT 1\n    FROM ordenes_reposicion o\n    WHERE o.producto_id = p.id\n      AND o.estado IN ('pendiente', 'aprobada', 'en_transito')\n  )\nORDER BY p.id ASC;"
+      },
+      "id": "wf03-pg-stock-bajo",
+      "name": "Postgres - Buscar stock bajo",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        440,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "={{ '⚠️ *Stock bajo detectado*\\n\\n• *Producto:* ' + $json.nombre + ' (ID: ' + $json.id + ')\\n• *Stock actual:* ' + $json.stock + '\\n• *Stock mínimo:* ' + $json.stock_minimo + '\\n• *Cantidad sugerida:* ' + $json.cantidad_sugerida }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "={{ '✅ Aprobar (' + $json.cantidad_sugerida + ' uds)' }}",
+                    "additionalFields": {
+                      "callback_data": "={{ 'aprobar:' + $json.id + ':' + $json.cantidad_sugerida }}"
+                    }
+                  },
+                  {
+                    "text": "❌ Rechazar",
+                    "additionalFields": {
+                      "callback_data": "={{ 'rechazar:' + $json.id }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "wf03-tg-alerta",
+      "name": "Telegram - Enviar alerta",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        700,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "updates": [
+          "callback_query"
+        ]
+      },
+      "id": "wf03-tg-trigger",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        200,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cq = $input.first().json.callback_query;\nif (!cq || !cq.data) {\n  throw new Error('Callback de Telegram vacío o inválido');\n}\n\nconst parts = String(cq.data).split(':');\nconst accion = parts[0];\nconst productoId = Number(parts[1]);\nconst cantidad = parts[2] ? Number(parts[2]) : 0;\n\nif (!['aprobar', 'rechazar'].includes(accion) || !Number.isInteger(productoId) || productoId <= 0) {\n  throw new Error(`Callback inválido: ${cq.data}`);\n}\n\nif (accion === 'aprobar' && (!Number.isInteger(cantidad) || cantidad <= 0)) {\n  throw new Error(`Cantidad inválida en callback: ${cq.data}`);\n}\n\nreturn [{\n  json: {\n    accion,\n    producto_id: productoId,\n    cantidad,\n    chat_id: cq.message?.chat?.id ?? $env.TELEGRAM_CHAT_ID,\n    callback_query_id: cq.id,\n    raw_data: cq.data\n  }\n}];"
+      },
+      "id": "wf03-code-parse",
+      "name": "Code - Parsear callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-aprobar",
+              "leftValue": "={{ $json.accion }}",
+              "rightValue": "aprobar",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "wf03-if-aprobar",
+      "name": "IF - Es aprobar?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        680,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH producto_valido AS (\n  SELECT id, nombre\n  FROM productos\n  WHERE id = {{ $json.producto_id }}\n),\nsin_orden_abierta AS (\n  SELECT 1\n  FROM producto_valido pv\n  WHERE NOT EXISTS (\n    SELECT 1\n    FROM ordenes_reposicion o\n    WHERE o.producto_id = pv.id\n      AND o.estado IN ('pendiente', 'aprobada', 'en_transito')\n  )\n),\nnueva_orden AS (\n  INSERT INTO ordenes_reposicion (producto_id, cantidad, estado)\n  SELECT pv.id, {{ $json.cantidad }}, 'aprobada'\n  FROM producto_valido pv\n  JOIN sin_orden_abierta soa ON TRUE\n  RETURNING id, producto_id, cantidad, estado\n)\nSELECT\n  EXISTS (SELECT 1 FROM producto_valido) AS producto_existe,\n  (SELECT id FROM nueva_orden) AS orden_id,\n  (SELECT cantidad FROM nueva_orden) AS cantidad,\n  {{ $json.producto_id }} AS producto_id,\n  '{{ $json.chat_id }}' AS chat_id;"
+      },
+      "id": "wf03-pg-insert-orden",
+      "name": "Postgres - Validar e insertar orden",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        920,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-orden-creada",
+              "leftValue": "={{ $json.orden_id }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "wf03-if-orden-creada",
+      "name": "IF - Orden creada?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1160,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ '✅ *Orden de reposición #' + $json.orden_id + ' creada*\\n\\n• *Producto ID:* ' + $json.producto_id + '\\n• *Cantidad:* ' + $json.cantidad + ' uds\\n• *Estado:* aprobada' }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "wf03-tg-confirmar-ok",
+      "name": "Telegram - Confirmar aprobacion",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1420,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ !$json.producto_existe ? '⚠️ El producto ID ' + $json.producto_id + ' no existe.' : 'ℹ️ El producto ID ' + $json.producto_id + ' ya tiene una orden de reposición abierta. No se ha creado duplicado.' }}"
+      },
+      "id": "wf03-tg-aviso-duplicado",
+      "name": "Telegram - Aviso no creada",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1420,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ '❌ Reposición rechazada para el producto ID ' + $json.producto_id + '. No se ha creado ninguna orden.' }}"
+      },
+      "id": "wf03-tg-confirmar-rechazo",
+      "name": "Telegram - Confirmar rechazo",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        920,
+        640
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "wf03-error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        820
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO log_errores (workflow_nombre, origen, detalle_error, payload_json)\nVALUES (\n  'WF-03',\n  '{{ $json.execution?.lastNodeExecuted ?? \"WF-03\" }}',\n  '{{ String($json.execution?.error?.message ?? \"Error desconocido\").replace(/\\x27/g, \"\\x27\\x27\") }}',\n  '{{ JSON.stringify($json).replace(/\\x27/g, \"\\x27\\x27\") }}'::jsonb\n);"
+      },
+      "id": "wf03-pg-log-error",
+      "name": "Postgres - Log error WF-03",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        440,
+        820
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Buscar stock bajo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres - Buscar stock bajo": {
+      "main": [
+        [
+          {
+            "node": "Telegram - Enviar alerta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Code - Parsear callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Parsear callback": {
+      "main": [
+        [
+          {
+            "node": "IF - Es aprobar?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Es aprobar?": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Validar e insertar orden",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram - Confirmar rechazo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres - Validar e insertar orden": {
+      "main": [
+        [
+          {
+            "node": "IF - Orden creada?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Orden creada?": {
+      "main": [
+        [
+          {
+            "node": "Telegram - Confirmar aprobacion",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram - Aviso no creada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Log error WF-03",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
