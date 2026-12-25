@@ -111,6 +111,7 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM: ${SMTP_FROM:-}
+      CATALOGO_API_URL: ${CATALOGO_API_URL:-http://api:8000/catalogo}
     ports:
       - "127.0.0.1:${N8N_PORT:-5678}:${N8N_PORT:-5678}"
     volumes:
