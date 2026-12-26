@@ -1,0 +1,668 @@
+{
+    "name":  "[WF-09] Archivado MinIO + .zip",
+    "nodes":  [
+                  {
+                      "parameters":  {
+                                         "rule":  {
+                                                      "interval":  [
+                                                                       {
+                                                                           "field":  "days",
+                                                                           "daysInterval":  1,
+                                                                           "triggerAtHour":  7,
+                                                                           "triggerAtMinute":  0
+                                                                       }
+                                                                   ]
+                                                  }
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000001",
+                      "name":  "Programación Archivada",
+                      "type":  "n8n-nodes-base.scheduleTrigger",
+                      "typeVersion":  1.2,
+                      "position":  [
+                                       120,
+                                       220
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000002",
+                      "name":  "Ejecución Manual",
+                      "type":  "n8n-nodes-base.manualTrigger",
+                      "typeVersion":  1,
+                      "position":  [
+                                       120,
+                                       420
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const input = $input.first()?.json || {};\nconst payload = (input.body \u0026\u0026 typeof input.body === \u0027object\u0027) ? input.body : input;\n\nconst hasOrigenProp = Object.prototype.hasOwnProperty.call(payload, \u0027origen_prefix\u0027);\nconst hasDestinoProp = Object.prototype.hasOwnProperty.call(payload, \u0027destino_prefix\u0027);\n\nlet rawOrigen = payload.origen_prefix;\nlet rawDestino = payload.destino_prefix;\n\n// Si se dispara por reloj sin parámetros explícitos, usa el mes actual en Europe/Madrid\nif (!hasOrigenProp \u0026\u0026 !hasDestinoProp) {\n  const parts = new Intl.DateTimeFormat(\u0027en-CA\u0027, {\n    timeZone: \u0027Europe/Madrid\u0027,\n    year: \u0027numeric\u0027,\n    month: \u00272-digit\u0027\n  }).formatToParts(new Date());\n  const year = parts.find(p =\u003e p.type === \u0027year\u0027)?.value || \u00272026\u0027;\n  const month = parts.find(p =\u003e p.type === \u0027month\u0027)?.value || \u002712\u0027;\n  rawOrigen = `facturas/${year}/${month}/`;\n  rawDestino = `archivo/${year}/${month}/`;\n}\n\nfunction validarPrefijo(valor, nombreCampo) {\n  if (typeof valor !== \u0027string\u0027 || valor.trim().length === 0) {\n    return { ok: false, error: `El parámetro ${nombreCampo} es obligatorio y no puede estar vacío.` };\n  }\n  const limpio = valor.trim();\n  if (limpio.startsWith(\u0027/\u0027) || limpio.startsWith(\u0027\\\\\u0027)) {\n    return { ok: false, error: `El prefijo ${nombreCampo} no puede comenzar por barra absoluta (${limpio}).` };\n  }\n  if (limpio.includes(\u0027..\u0027) || limpio.includes(\u0027\\\\\u0027)) {\n    return { ok: false, error: `Prefijo inseguro detectado en ${nombreCampo} (path traversal no permitido): ${limpio}` };\n  }\n  if (/[\\x00-\\x1f]/.test(limpio) || !/^[a-zA-Z0-9][a-zA-Z0-9._\\-/ ()\u0026áéíóúÁÉÍÓÚñÑ]*$/.test(limpio)) {\n    return { ok: false, error: `Caracteres no válidos en ${nombreCampo}: ${limpio}` };\n  }\n  const normalizado = limpio.endsWith(\u0027/\u0027) ? limpio : `${limpio}/`;\n  return { ok: true, value: normalizado };\n}\n\nconst vOrigen = validarPrefijo(rawOrigen, \u0027origen_prefix\u0027);\nif (!vOrigen.ok) {\n  return [{\n    json: {\n      valido: false,\n      origen_prefix: rawOrigen ?? null,\n      destino_prefix: rawDestino ?? null,\n      origen_error: \u0027validacion_prefijos\u0027,\n      detalle_error: vOrigen.error,\n      payload_error: { origen_prefix: rawOrigen ?? null, destino_prefix: rawDestino ?? null }\n    }\n  }];\n}\n\nconst vDestino = validarPrefijo(rawDestino, \u0027destino_prefix\u0027);\nif (!vDestino.ok) {\n  return [{\n    json: {\n      valido: false,\n      origen_prefix: vOrigen.value,\n      destino_prefix: rawDestino ?? null,\n      origen_error: \u0027validacion_prefijos\u0027,\n      detalle_error: vDestino.error,\n      payload_error: { origen_prefix: vOrigen.value, destino_prefix: rawDestino ?? null }\n    }\n  }];\n}\n\nif (vOrigen.value === vDestino.value) {\n  return [{\n    json: {\n      valido: false,\n      origen_prefix: vOrigen.value,\n      destino_prefix: vDestino.value,\n      origen_error: \u0027validacion_prefijos\u0027,\n      detalle_error: \u0027origen_prefix y destino_prefix no pueden ser idénticos para evitar sobrescritura en origen.\u0027,\n      payload_error: { origen_prefix: vOrigen.value, destino_prefix: vDestino.value }\n    }\n  }];\n}\n\nconst archivoClave = (typeof payload.archivo_clave === \u0027string\u0027 \u0026\u0026 payload.archivo_clave.trim().length \u003e 0)\n  ? payload.archivo_clave.trim()\n  : null;\n\nif (archivoClave \u0026\u0026 (archivoClave.includes(\u0027..\u0027) || archivoClave.startsWith(\u0027/\u0027))) {\n  return [{\n    json: {\n      valido: false,\n      origen_prefix: vOrigen.value,\n      destino_prefix: vDestino.value,\n      origen_error: \u0027validacion_prefijos\u0027,\n      detalle_error: `Clave de archivo insegura: ${archivoClave}`,\n      payload_error: { archivo_clave: archivoClave }\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    valido: true,\n    origen_prefix: vOrigen.value,\n    destino_prefix: vDestino.value,\n    archivo_clave: archivoClave\n  }\n}];"
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000003",
+                      "name":  "Validar Prefijos",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       360,
+                                       320
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "conditions":  {
+                                                            "options":  {
+                                                                            "caseSensitive":  true,
+                                                                            "leftValue":  "",
+                                                                            "typeValidation":  "strict",
+                                                                            "version":  2
+                                                                        },
+                                                            "conditions":  [
+                                                                               {
+                                                                                   "id":  "cond-prefijos-validos",
+                                                                                   "leftValue":  "={{ $json.valido }}",
+                                                                                   "rightValue":  true,
+                                                                                   "operator":  {
+                                                                                                    "type":  "boolean",
+                                                                                                    "operation":  "true",
+                                                                                                    "singleValue":  true
+                                                                                                }
+                                                                               }
+                                                                           ],
+                                                            "combinator":  "and"
+                                                        },
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000004",
+                      "name":  "¿Prefijos válidos?",
+                      "type":  "n8n-nodes-base.if",
+                      "typeVersion":  2,
+                      "position":  [
+                                       580,
+                                       320
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "resource":  "bucket",
+                                         "name":  "={{ $env.MINIO_BUCKET || \u0027erp-documentos\u0027 }}",
+                                         "additionalFields":  {
+
+                                                              }
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000005",
+                      "name":  "Asegurar Bucket MinIO",
+                      "type":  "n8n-nodes-base.s3",
+                      "typeVersion":  1,
+                      "position":  [
+                                       820,
+                                       240
+                                   ],
+                      "credentials":  {
+                                          "s3":  {
+                                                     "id":  "BI9ADd6jJwzQwolI",
+                                                     "name":  "MinIO ERP"
+                                                 }
+                                      },
+                      "onError":  "continueRegularOutput"
+                  },
+                  {
+                      "parameters":  {
+                                         "operation":  "getAll",
+                                         "bucketName":  "={{ $env.MINIO_BUCKET || \u0027erp-documentos\u0027 }}",
+                                         "returnAll":  true,
+                                         "options":  {
+                                                         "folderKey":  "={{ $(\u0027Validar Prefijos\u0027).first().json.origen_prefix }}"
+                                                     }
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000006",
+                      "name":  "Listar Objetos Origen",
+                      "type":  "n8n-nodes-base.s3",
+                      "typeVersion":  1,
+                      "position":  [
+                                       1040,
+                                       240
+                                   ],
+                      "alwaysOutputData":  true,
+                      "credentials":  {
+                                          "s3":  {
+                                                     "id":  "BI9ADd6jJwzQwolI",
+                                                     "name":  "MinIO ERP"
+                                                 }
+                                      },
+                      "onError":  "continueErrorOutput"
+                  },
+                  {
+                      "parameters":  {
+                                         "operation":  "getAll",
+                                         "bucketName":  "={{ $env.MINIO_BUCKET || \u0027erp-documentos\u0027 }}",
+                                         "returnAll":  true,
+                                         "options":  {
+                                                         "folderKey":  "={{ $(\u0027Validar Prefijos\u0027).first().json.destino_prefix }}"
+                                                     }
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000007",
+                      "name":  "Listar Objetos Destino",
+                      "type":  "n8n-nodes-base.s3",
+                      "typeVersion":  1,
+                      "position":  [
+                                       1260,
+                                       240
+                                   ],
+                      "alwaysOutputData":  true,
+                      "credentials":  {
+                                          "s3":  {
+                                                     "id":  "BI9ADd6jJwzQwolI",
+                                                     "name":  "MinIO ERP"
+                                                 }
+                                      },
+                      "onError":  "continueErrorOutput"
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const cfg = $(\u0027Validar Prefijos\u0027).first().json;\nconst errItem = $input.first()?.json || {};\nconst errObj = errItem.error || {};\nconst msg = typeof errObj === \u0027string\u0027\n  ? errObj\n  : (errObj.message || errObj.description || errItem.message || \u0027Error consultando objetos en MinIO\u0027);\n\nreturn [{\n  json: {\n    origen_error: \u0027listado_minio\u0027,\n    detalle_error: `Fallo listando objetos en MinIO: ${msg}`,\n    payload_error: {\n      origen_prefix: cfg.origen_prefix,\n      destino_prefix: cfg.destino_prefix,\n      error: msg\n    }\n  }\n}];"
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000008",
+                      "name":  "Formatear Error Listado",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       1260,
+                                       480
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const cfg = $(\u0027Validar Prefijos\u0027).first().json;\nconst origenItems = $(\u0027Listar Objetos Origen\u0027).all();\nconst destinoItems = $(\u0027Listar Objetos Destino\u0027).all();\n\nconst destinosExistentes = new Set(\n  destinoItems\n    .map(i =\u003e (i.json?.Key || i.json?.key))\n    .filter(k =\u003e typeof k === \u0027string\u0027 \u0026\u0026 k.length \u003e 0)\n);\n\nconst omitidos = [];\nconst pendientes = [];\n\nfor (const item of origenItems) {\n  const key = (item.json?.Key || item.json?.key);\n  if (typeof key !== \u0027string\u0027 || key.length === 0) continue;\n  if (key.endsWith(\u0027/\u0027) || key === cfg.origen_prefix) continue;\n\n  const relPath = key.startsWith(cfg.origen_prefix)\n    ? key.slice(cfg.origen_prefix.length)\n    : key.split(\u0027/\u0027).pop();\n\n  if (!relPath) continue;\n\n  // Excluir archivos que ya son .zip\n  if (relPath.toLowerCase().endsWith(\u0027.zip\u0027)) {\n    omitidos.push({\n      archivo_origen: key,\n      motivo: \u0027ya_es_zip\u0027\n    });\n    continue;\n  }\n\n  const lastSlash = relPath.lastIndexOf(\u0027/\u0027);\n  const dirPart = lastSlash \u003e= 0 ? relPath.slice(0, lastSlash + 1) : \u0027\u0027;\n  const fileNameOnly = lastSlash \u003e= 0 ? relPath.slice(lastSlash + 1) : relPath;\n  const dotIdx = fileNameOnly.lastIndexOf(\u0027.\u0027);\n  const baseName = dotIdx \u003e 0 ? fileNameOnly.slice(0, dotIdx) : fileNameOnly;\n  const zipName = `${baseName}.zip`;\n  const zipKey = `${cfg.destino_prefix}${dirPart}${zipName}`;\n\n  // Evitar duplicados en ejecuciones repetidas\n  if (destinosExistentes.has(zipKey)) {\n    omitidos.push({\n      archivo_origen: key,\n      archivo_zip: zipKey,\n      motivo: \u0027ya_archivado\u0027\n    });\n    continue;\n  }\n\n  pendientes.push({\n    tiene_pendientes: true,\n    origen_prefix: cfg.origen_prefix,\n    destino_prefix: cfg.destino_prefix,\n    source_key: key,\n    file_name: fileNameOnly,\n    zip_name: zipName,\n    zip_key: zipKey,\n    tamano_original_bytes: Number(item.json?.Size || 0)\n  });\n}\n\n// Clave explícita opcional para probar descarga de objeto inexistente\nif (cfg.archivo_clave) {\n  const fileNameOnly = cfg.archivo_clave.split(\u0027/\u0027).pop() || \u0027inexistente.pdf\u0027;\n  const dotIdx = fileNameOnly.lastIndexOf(\u0027.\u0027);\n  const baseName = dotIdx \u003e 0 ? fileNameOnly.slice(0, dotIdx) : fileNameOnly;\n  pendientes.push({\n    tiene_pendientes: true,\n    origen_prefix: cfg.origen_prefix,\n    destino_prefix: cfg.destino_prefix,\n    source_key: cfg.archivo_clave,\n    file_name: fileNameOnly,\n    zip_name: `${baseName}.zip`,\n    zip_key: `${cfg.destino_prefix}${baseName}.zip`,\n    tamano_original_bytes: 0\n  });\n}\n\nif (pendientes.length === 0) {\n  return [{\n    json: {\n      tiene_pendientes: false,\n      origen_prefix: cfg.origen_prefix,\n      destino_prefix: cfg.destino_prefix,\n      omitidos\n    }\n  }];\n}\n\nreturn pendientes.map((p, idx) =\u003e ({\n  json: {\n    ...p,\n    omitidos_previos: idx === 0 ? omitidos : []\n  }\n}));"
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000009",
+                      "name":  "Planificar Archivado",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       1480,
+                                       240
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "conditions":  {
+                                                            "options":  {
+                                                                            "caseSensitive":  true,
+                                                                            "leftValue":  "",
+                                                                            "typeValidation":  "strict",
+                                                                            "version":  2
+                                                                        },
+                                                            "conditions":  [
+                                                                               {
+                                                                                   "id":  "cond-hay-pendientes",
+                                                                                   "leftValue":  "={{ $json.tiene_pendientes }}",
+                                                                                   "rightValue":  true,
+                                                                                   "operator":  {
+                                                                                                    "type":  "boolean",
+                                                                                                    "operation":  "true",
+                                                                                                    "singleValue":  true
+                                                                                                }
+                                                                               }
+                                                                           ],
+                                                            "combinator":  "and"
+                                                        },
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000010",
+                      "name":  "¿Hay archivos pendientes?",
+                      "type":  "n8n-nodes-base.if",
+                      "typeVersion":  2,
+                      "position":  [
+                                       1700,
+                                       240
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "operation":  "download",
+                                         "bucketName":  "={{ $env.MINIO_BUCKET || \u0027erp-documentos\u0027 }}",
+                                         "fileKey":  "={{ $json.source_key }}",
+                                         "binaryPropertyName":  "data"
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000011",
+                      "name":  "Descargar Documento MinIO",
+                      "type":  "n8n-nodes-base.s3",
+                      "typeVersion":  1,
+                      "position":  [
+                                       1940,
+                                       140
+                                   ],
+                      "credentials":  {
+                                          "s3":  {
+                                                     "id":  "BI9ADd6jJwzQwolI",
+                                                     "name":  "MinIO ERP"
+                                                 }
+                                      },
+                      "onError":  "continueErrorOutput"
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "return $input.all().map((item) =\u003e {\n  const j = item.json || {};\n  const errObj = j.error || {};\n  const msg = typeof errObj === \u0027string\u0027\n    ? errObj\n    : (errObj.message || errObj.description || j.message || \u0027Objeto no encontrado o error de lectura\u0027);\n  return {\n    json: {\n      origen_error: \u0027descarga_minio\u0027,\n      detalle_error: `Error descargando ${j.source_key || \u0027documento\u0027}: ${msg}`,\n      payload_error: {\n        origen_prefix: j.origen_prefix || null,\n        destino_prefix: j.destino_prefix || null,\n        archivo_origen: j.source_key || null,\n        error: msg\n      }\n    }\n  };\n});"
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000012",
+                      "name":  "Formatear Error Descarga",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       2180,
+                                       320
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const out = [];\nfor (const item of $input.all()) {\n  if (!item.binary || !item.binary.data) {\n    throw new Error(`Contenido binario vacío o inexistente para ${item.json?.source_key || \u0027documento\u0027}`);\n  }\n  const binCopy = { ...item.binary.data };\n  binCopy.fileName = item.json.file_name;\n  out.push({\n    json: item.json,\n    binary: {\n      ...item.binary,\n      data: binCopy\n    }\n  });\n}\nreturn out;"
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000013",
+                      "name":  "Preparar Binario ZIP",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       2180,
+                                       120
+                                   ],
+                      "onError":  "continueErrorOutput"
+                  },
+                  {
+                      "parameters":  {
+                                         "operation":  "compress",
+                                         "binaryPropertyName":  "data",
+                                         "outputFormat":  "zip",
+                                         "fileName":  "={{ $json.zip_name }}",
+                                         "putOutputFileInField":  "data"
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000014",
+                      "name":  "Comprimir a ZIP",
+                      "type":  "n8n-nodes-base.compression",
+                      "typeVersion":  1.1,
+                      "position":  [
+                                       2420,
+                                       120
+                                   ],
+                      "onError":  "continueErrorOutput"
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "return $input.all().map((item) =\u003e {\n  const j = item.json || {};\n  const errObj = j.error || {};\n  const msg = typeof errObj === \u0027string\u0027\n    ? errObj\n    : (errObj.message || errObj.description || j.message || \u0027Fallo generando archivo .zip\u0027);\n  return {\n    json: {\n      origen_error: \u0027compresion_zip\u0027,\n      detalle_error: `Error comprimiendo ${j.source_key || \u0027documento\u0027} a ZIP: ${msg}`,\n      payload_error: {\n        origen_prefix: j.origen_prefix || null,\n        destino_prefix: j.destino_prefix || null,\n        archivo_origen: j.source_key || null,\n        archivo_zip: j.zip_key || null,\n        error: msg\n      }\n    }\n  };\n});"
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000015",
+                      "name":  "Formatear Error Compresión",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       2660,
+                                       320
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "operation":  "upload",
+                                         "bucketName":  "={{ $env.MINIO_BUCKET || \u0027erp-documentos\u0027 }}",
+                                         "fileName":  "={{ $json.zip_key }}",
+                                         "binaryPropertyName":  "data",
+                                         "additionalFields":  {
+
+                                                              }
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000016",
+                      "name":  "Subir ZIP a MinIO",
+                      "type":  "n8n-nodes-base.s3",
+                      "typeVersion":  1,
+                      "position":  [
+                                       2660,
+                                       120
+                                   ],
+                      "credentials":  {
+                                          "s3":  {
+                                                     "id":  "BI9ADd6jJwzQwolI",
+                                                     "name":  "MinIO ERP"
+                                                 }
+                                      },
+                      "onError":  "continueErrorOutput"
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "return $input.all().map((item) =\u003e {\n  const j = item.json || {};\n  const errObj = j.error || {};\n  const msg = typeof errObj === \u0027string\u0027\n    ? errObj\n    : (errObj.message || errObj.description || j.message || \u0027Fallo escribiendo archivo .zip en MinIO\u0027);\n  return {\n    json: {\n      origen_error: \u0027subida_minio\u0027,\n      detalle_error: `Error subiendo ${j.zip_key || \u0027ZIP\u0027} a MinIO: ${msg}`,\n      payload_error: {\n        origen_prefix: j.origen_prefix || null,\n        destino_prefix: j.destino_prefix || null,\n        archivo_origen: j.source_key || null,\n        archivo_zip: j.zip_key || null,\n        error: msg\n      }\n    }\n  };\n});"
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000017",
+                      "name":  "Formatear Error Subida",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       2900,
+                                       320
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const compItems = $(\u0027Comprimir a ZIP\u0027).all();\nreturn $input.all().map((item, idx) =\u003e {\n  const src = compItems[idx]?.json || item.json || {};\n  const binData = compItems[idx]?.binary?.data || item.binary?.data;\n  const zipBytes = binData?.fileSize ?? (binData?.data ? Buffer.from(binData.data, \u0027base64\u0027).length : null);\n  return {\n    json: {\n      archivo_origen: src.source_key ?? null,\n      contenido_zip: src.file_name ?? null,\n      archivo_zip: src.zip_key ?? null,\n      tamano_original_bytes: src.tamano_original_bytes ?? null,\n      tamano_zip_bytes: zipBytes,\n      original_conservado: true\n    }\n  };\n});"
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000018",
+                      "name":  "Marcar Archivo Procesado",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       2900,
+                                       120
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "operation":  "executeQuery",
+                                         "query":  "INSERT INTO log_errores (workflow_nombre, origen, detalle_error, payload_json)\nVALUES (\n  \u0027WF-09\u0027,\n  $1,\n  $2,\n  $3::jsonb\n)\nRETURNING id, workflow_nombre, origen, detalle_error, payload_json, fecha_error;",
+                                         "options":  {
+                                                         "queryReplacement":  "={{ [$json.origen_error, $json.detalle_error, JSON.stringify($json.payload_error || {})] }}"
+                                                     }
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000019",
+                      "name":  "Registrar Error en log_errores",
+                      "type":  "n8n-nodes-base.postgres",
+                      "typeVersion":  2.5,
+                      "position":  [
+                                       2900,
+                                       520
+                                   ],
+                      "credentials":  {
+                                          "postgres":  {
+                                                           "id":  "AoctsRz2YZZET0Vs",
+                                                           "name":  "Postgres ERP"
+                                                       }
+                                      }
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const cfg = $(\u0027Validar Prefijos\u0027).first().json;\n\nlet omitidos = [];\ntry {\n  const planItems = $(\u0027Planificar Archivado\u0027).all();\n  if (planItems.length \u003e 0) {\n    if (Array.isArray(planItems[0].json?.omitidos)) {\n      omitidos = planItems[0].json.omitidos;\n    } else if (Array.isArray(planItems[0].json?.omitidos_previos)) {\n      omitidos = planItems[0].json.omitidos_previos;\n    }\n  }\n} catch (e) {}\n\nlet procesados = [];\ntry {\n  procesados = $(\u0027Marcar Archivo Procesado\u0027).all().map(i =\u003e i.json);\n} catch (e) {}\n\nlet fallidos = [];\ntry {\n  fallidos = $(\u0027Registrar Error en log_errores\u0027).all().map(i =\u003e ({\n    log_id: i.json?.id ?? null,\n    origen: i.json?.origen ?? null,\n    detalle: i.json?.detalle_error ?? null\n  }));\n} catch (e) {}\n\nconst status = fallidos.length === 0\n  ? \u0027ok\u0027\n  : (procesados.length \u003e 0 ? \u0027parcial_con_errores\u0027 : \u0027error\u0027);\n\nreturn [{\n  json: {\n    status,\n    workflow: \u0027WF-09\u0027,\n    origen_prefix: cfg.origen_prefix,\n    destino_prefix: cfg.destino_prefix,\n    totales: {\n      procesados: procesados.length,\n      omitidos: omitidos.length,\n      fallidos: fallidos.length\n    },\n    procesados,\n    omitidos,\n    fallidos\n  }\n}];"
+                                     },
+                      "id":  "90000001-0001-4000-8000-000000000020",
+                      "name":  "Resumen Archivado",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "executeOnce":  true,
+                      "position":  [
+                                       3200,
+                                       280
+                                   ]
+                  }
+              ],
+    "connections":  {
+                        "Programación Archivada":  {
+                                                              "main":  [
+                                                                           [
+                                                                               {
+                                                                                   "node":  "Validar Prefijos",
+                                                                                   "type":  "main",
+                                                                                   "index":  0
+                                                                               }
+                                                                           ]
+                                                                       ]
+                                                          },
+                        "Ejecución Manual":  {
+                                                        "main":  [
+                                                                     [
+                                                                         {
+                                                                             "node":  "Validar Prefijos",
+                                                                             "type":  "main",
+                                                                             "index":  0
+                                                                         }
+                                                                     ]
+                                                                 ]
+                                                    },
+                        "Validar Prefijos":  {
+                                                 "main":  [
+                                                              [
+                                                                  {
+                                                                      "node":  "¿Prefijos válidos?",
+                                                                      "type":  "main",
+                                                                      "index":  0
+                                                                  }
+                                                              ]
+                                                          ]
+                                             },
+                        "¿Prefijos válidos?":  {
+                                                                  "main":  [
+                                                                               [
+                                                                                   {
+                                                                                       "node":  "Asegurar Bucket MinIO",
+                                                                                       "type":  "main",
+                                                                                       "index":  0
+                                                                                   }
+                                                                               ],
+                                                                               [
+                                                                                   {
+                                                                                       "node":  "Registrar Error en log_errores",
+                                                                                       "type":  "main",
+                                                                                       "index":  0
+                                                                                   }
+                                                                               ]
+                                                                           ]
+                                                              },
+                        "Asegurar Bucket MinIO":  {
+                                                      "main":  [
+                                                                   [
+                                                                       {
+                                                                           "node":  "Listar Objetos Origen",
+                                                                           "type":  "main",
+                                                                           "index":  0
+                                                                       }
+                                                                   ]
+                                                               ]
+                                                  },
+                        "Listar Objetos Origen":  {
+                                                      "main":  [
+                                                                   [
+                                                                       {
+                                                                           "node":  "Listar Objetos Destino",
+                                                                           "type":  "main",
+                                                                           "index":  0
+                                                                       }
+                                                                   ],
+                                                                   [
+                                                                       {
+                                                                           "node":  "Formatear Error Listado",
+                                                                           "type":  "main",
+                                                                           "index":  0
+                                                                       }
+                                                                   ]
+                                                               ]
+                                                  },
+                        "Listar Objetos Destino":  {
+                                                       "main":  [
+                                                                    [
+                                                                        {
+                                                                            "node":  "Planificar Archivado",
+                                                                            "type":  "main",
+                                                                            "index":  0
+                                                                        }
+                                                                    ],
+                                                                    [
+                                                                        {
+                                                                            "node":  "Formatear Error Listado",
+                                                                            "type":  "main",
+                                                                            "index":  0
+                                                                        }
+                                                                    ]
+                                                                ]
+                                                   },
+                        "Formatear Error Listado":  {
+                                                        "main":  [
+                                                                     [
+                                                                         {
+                                                                             "node":  "Registrar Error en log_errores",
+                                                                             "type":  "main",
+                                                                             "index":  0
+                                                                         }
+                                                                     ]
+                                                                 ]
+                                                    },
+                        "Planificar Archivado":  {
+                                                     "main":  [
+                                                                  [
+                                                                      {
+                                                                          "node":  "¿Hay archivos pendientes?",
+                                                                          "type":  "main",
+                                                                          "index":  0
+                                                                      }
+                                                                  ]
+                                                              ]
+                                                 },
+                        "¿Hay archivos pendientes?":  {
+                                                                  "main":  [
+                                                                               [
+                                                                                   {
+                                                                                       "node":  "Descargar Documento MinIO",
+                                                                                       "type":  "main",
+                                                                                       "index":  0
+                                                                                   }
+                                                                               ],
+                                                                               [
+                                                                                   {
+                                                                                       "node":  "Resumen Archivado",
+                                                                                       "type":  "main",
+                                                                                       "index":  0
+                                                                                   }
+                                                                               ]
+                                                                           ]
+                                                              },
+                        "Descargar Documento MinIO":  {
+                                                          "main":  [
+                                                                       [
+                                                                           {
+                                                                               "node":  "Preparar Binario ZIP",
+                                                                               "type":  "main",
+                                                                               "index":  0
+                                                                           }
+                                                                       ],
+                                                                       [
+                                                                           {
+                                                                               "node":  "Formatear Error Descarga",
+                                                                               "type":  "main",
+                                                                               "index":  0
+                                                                           }
+                                                                       ]
+                                                                   ]
+                                                      },
+                        "Formatear Error Descarga":  {
+                                                         "main":  [
+                                                                      [
+                                                                          {
+                                                                              "node":  "Registrar Error en log_errores",
+                                                                              "type":  "main",
+                                                                              "index":  0
+                                                                          }
+                                                                      ]
+                                                                  ]
+                                                     },
+                        "Preparar Binario ZIP":  {
+                                                     "main":  [
+                                                                  [
+                                                                      {
+                                                                          "node":  "Comprimir a ZIP",
+                                                                          "type":  "main",
+                                                                          "index":  0
+                                                                      }
+                                                                  ],
+                                                                  [
+                                                                      {
+                                                                          "node":  "Formatear Error Compresión",
+                                                                          "type":  "main",
+                                                                          "index":  0
+                                                                      }
+                                                                  ]
+                                                              ]
+                                                 },
+                        "Comprimir a ZIP":  {
+                                                "main":  [
+                                                             [
+                                                                 {
+                                                                     "node":  "Subir ZIP a MinIO",
+                                                                     "type":  "main",
+                                                                     "index":  0
+                                                                 }
+                                                             ],
+                                                             [
+                                                                 {
+                                                                     "node":  "Formatear Error Compresión",
+                                                                     "type":  "main",
+                                                                     "index":  0
+                                                                 }
+                                                             ]
+                                                         ]
+                                            },
+                        "Formatear Error Compresión":  {
+                                                                  "main":  [
+                                                                               [
+                                                                                   {
+                                                                                       "node":  "Registrar Error en log_errores",
+                                                                                       "type":  "main",
+                                                                                       "index":  0
+                                                                                   }
+                                                                               ]
+                                                                           ]
+                                                              },
+                        "Subir ZIP a MinIO":  {
+                                                  "main":  [
+                                                               [
+                                                                   {
+                                                                       "node":  "Marcar Archivo Procesado",
+                                                                       "type":  "main",
+                                                                       "index":  0
+                                                                   }
+                                                               ],
+                                                               [
+                                                                   {
+                                                                       "node":  "Formatear Error Subida",
+                                                                       "type":  "main",
+                                                                       "index":  0
+                                                                   }
+                                                               ]
+                                                           ]
+                                              },
+                        "Formatear Error Subida":  {
+                                                       "main":  [
+                                                                    [
+                                                                        {
+                                                                            "node":  "Registrar Error en log_errores",
+                                                                            "type":  "main",
+                                                                            "index":  0
+                                                                        }
+                                                                    ]
+                                                                ]
+                                                   },
+                        "Marcar Archivo Procesado":  {
+                                                         "main":  [
+                                                                      [
+                                                                          {
+                                                                              "node":  "Resumen Archivado",
+                                                                              "type":  "main",
+                                                                              "index":  0
+                                                                          }
+                                                                      ]
+                                                                  ]
+                                                     },
+                        "Registrar Error en log_errores":  {
+                                                               "main":  [
+                                                                            [
+                                                                                {
+                                                                                    "node":  "Resumen Archivado",
+                                                                                    "type":  "main",
+                                                                                    "index":  0
+                                                                                }
+                                                                            ]
+                                                                        ]
+                                                           }
+                    },
+    "settings":  {
+                     "executionOrder":  "v1"
+                 },
+    "active":  false
+}
