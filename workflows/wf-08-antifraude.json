@@ -1,0 +1,872 @@
+{
+  "name": "WF-08 - Antifraude con Redis y Crypto",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wf-08/check",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "wf08-webhook",
+      "name": "Webhook - WF-08 Check",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        160,
+        300
+      ],
+      "webhookId": "wf-08-antifraude-check"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst headers = item.json.headers || {};\n\nconst normalizedHeaders = {};\nfor (const [k, v] of Object.entries(headers)) {\n  normalizedHeaders[String(k).toLowerCase()] = v;\n}\n\nlet rawBody = '';\nif (item.binary && item.binary.data) {\n  const buf = await this.helpers.getBinaryDataBuffer(0, 'data');\n  rawBody = buf.toString('utf8');\n} else if (typeof item.json.body === 'string') {\n  rawBody = item.json.body;\n} else if (item.json.body !== undefined) {\n  rawBody = JSON.stringify(item.json.body);\n}\n\nlet parsedBody = {};\nlet jsonError = false;\nif (item.json.body && typeof item.json.body === 'object' && !Array.isArray(item.json.body)) {\n  parsedBody = item.json.body;\n} else if (rawBody) {\n  try {\n    const parsed = JSON.parse(rawBody);\n    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {\n      parsedBody = parsed;\n    } else {\n      jsonError = true;\n    }\n  } catch {\n    jsonError = true;\n  }\n}\n\nconst receivedSignature = normalizedHeaders['x-signature'] !== undefined\n  ? String(normalizedHeaders['x-signature']).trim()\n  : '';\nconst receivedTimestamp = normalizedHeaders['x-timestamp'] !== undefined\n  ? String(normalizedHeaders['x-timestamp']).trim()\n  : '';\n\nreturn [{\n  json: {\n    received_signature: receivedSignature,\n    received_timestamp: receivedTimestamp,\n    signing_payload: `${receivedTimestamp}.${rawBody}`,\n    json_error: jsonError,\n    event_id: parsedBody.event_id !== undefined && parsedBody.event_id !== null ? String(parsedBody.event_id).trim() : '',\n    tipo: parsedBody.tipo !== undefined && parsedBody.tipo !== null ? String(parsedBody.tipo).trim() : '',\n    cliente_id: parsedBody.cliente_id ?? null,\n    importe: parsedBody.importe ?? null,\n    ip: parsedBody.ip !== undefined && parsedBody.ip !== null ? String(parsedBody.ip).trim() : '',\n    metodo_pago: parsedBody.metodo_pago !== undefined && parsedBody.metodo_pago !== null ? String(parsedBody.metodo_pago).trim() : ''\n  }\n}];"
+      },
+      "id": "wf08-code-parse",
+      "name": "Code - Parsear entrada y preparar firma",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "value": "={{ $json.signing_payload }}",
+        "dataPropertyName": "expected_signature",
+        "secret": "={{ $env.HMAC_SECRET }}",
+        "encoding": "hex"
+      },
+      "id": "wf08-crypto-hmac",
+      "name": "Crypto - Calcular HMAC-SHA256",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        640,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\n\nfunction constantTimeEqual(a, b) {\n  const strA = String(a || '').toLowerCase();\n  const strB = String(b || '').toLowerCase();\n  const maxLen = Math.max(strA.length, strB.length);\n  let diff = strA.length ^ strB.length;\n  for (let i = 0; i < maxLen; i++) {\n    const ca = i < strA.length ? strA.charCodeAt(i) : 0;\n    const cb = i < strB.length ? strB.charCodeAt(i) : 0;\n    diff |= (ca ^ cb);\n  }\n  return diff === 0 && strA.length > 0;\n}\n\nconst eventId = data.event_id || 'desconocido';\nconst nowMs = Date.now();\nconst maxAgeMs = 5 * 60 * 1000;\nconst maxFutureSkewMs = 60 * 1000;\n\nfunction fail(decision, riskScore, reasons, httpStatus, origen) {\n  return [{\n    json: {\n      auth_ok: false,\n      event_id: eventId,\n      tipo: data.tipo,\n      cliente_id: data.cliente_id,\n      importe: data.importe,\n      ip: data.ip,\n      decision,\n      risk_score: riskScore,\n      reasons,\n      duplicate: false,\n      http_status: httpStatus,\n      origen,\n      detalle_error: reasons.join('; '),\n      should_log: true\n    }\n  }];\n}\n\nif (!data.received_signature) {\n  return fail('block', 100, ['firma_ausente'], 401, 'validacion_firma');\n}\n\nif (!data.received_timestamp || !/^\\d+$/.test(data.received_timestamp)) {\n  return fail('block', 90, ['timestamp_invalido'], 401, 'validacion_timestamp');\n}\n\nif (!constantTimeEqual(data.received_signature, data.expected_signature)) {\n  return fail('block', 100, ['firma_invalida'], 401, 'validacion_firma');\n}\n\nconst tsMs = Number(data.received_timestamp);\nif (!Number.isFinite(tsMs)) {\n  return fail('block', 90, ['timestamp_invalido'], 401, 'validacion_timestamp');\n}\n\nif (nowMs - tsMs > maxAgeMs) {\n  return fail('block', 90, ['timestamp_caducado'], 401, 'validacion_timestamp');\n}\n\nif (tsMs - nowMs > maxFutureSkewMs) {\n  return fail('block', 90, ['timestamp_futuro'], 401, 'validacion_timestamp');\n}\n\nconst missing = [];\nif (data.json_error) missing.push('body_json_invalido');\nif (!data.event_id) missing.push('event_id');\nif (!data.tipo) missing.push('tipo');\nif (data.cliente_id === null || data.cliente_id === undefined || data.cliente_id === '' || !Number.isFinite(Number(data.cliente_id))) missing.push('cliente_id');\nif (data.importe === null || data.importe === undefined || data.importe === '' || !Number.isFinite(Number(data.importe)) || Number(data.importe) < 0) missing.push('importe');\nif (!data.ip) missing.push('ip');\nif (!data.metodo_pago) missing.push('metodo_pago');\n\nif (missing.length > 0) {\n  return fail('block', 100, [`campos_obligatorios_invalidos: ${missing.join(', ')}`], 400, 'validacion_payload');\n}\n\nreturn [{\n  json: {\n    auth_ok: true,\n    event_id: data.event_id,\n    tipo: data.tipo,\n    cliente_id: Number(data.cliente_id),\n    importe: Math.round(Number(data.importe) * 100) / 100,\n    ip: data.ip\n  }\n}];"
+      },
+      "id": "wf08-code-validar-auth",
+      "name": "Code - Validar firma y timestamp",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-auth-ok",
+              "leftValue": "={{ $json.auth_ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf08-if-auth",
+      "name": "IF - Firma y payload validos?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'http://' + ($env.REDIS_HOST || 'redis') + ':' + ($env.REDIS_PORT || '6379') }}",
+        "options": {
+          "timeout": 2000
+        }
+      },
+      "id": "wf08-redis-probe",
+      "name": "HTTP Request - Comprobar conectividad Redis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1340,
+        200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const probe = $input.first().json || {};\nconst req = $('Code - Validar firma y timestamp').first().json;\nconst errText = typeof probe.error === 'string'\n  ? probe.error\n  : JSON.stringify(probe.error || '');\n\nconst unreachable = /(ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|timed out|timeout)/i.test(errText);\n\nif (unreachable) {\n  return [{\n    json: {\n      redis_up: false,\n      event_id: req.event_id,\n      tipo: req.tipo,\n      cliente_id: req.cliente_id,\n      importe: req.importe,\n      ip: req.ip,\n      decision: 'block',\n      risk_score: 100,\n      reasons: ['redis_no_disponible'],\n      duplicate: false,\n      http_status: 500,\n      origen: 'redis_error',\n      detalle_error: 'Redis no disponible (fail-closed)'\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    redis_up: true,\n    ...req\n  }\n}];"
+      },
+      "id": "wf08-code-redis-probe",
+      "name": "Code - Evaluar conectividad Redis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-redis-up",
+              "leftValue": "={{ $json.redis_up }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf08-if-redis-up",
+      "name": "IF - Redis disponible?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1780,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "propertyName": "cached_event",
+        "key": "={{ 'fraud:event:' + $json.event_id }}",
+        "options": {}
+      },
+      "id": "wf08-redis-idemp",
+      "name": "Redis - Consultar idempotencia",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        1360,
+        200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json;\nconst req = $('Code - Validar firma y timestamp').first().json;\n\nif (res.error) {\n  return [{\n    json: {\n      stop_flow: true,\n      should_log: true,\n      event_id: req.event_id,\n      tipo: req.tipo,\n      cliente_id: req.cliente_id,\n      importe: req.importe,\n      ip: req.ip,\n      decision: 'block',\n      risk_score: 100,\n      reasons: ['redis_no_disponible'],\n      duplicate: false,\n      http_status: 500,\n      origen: 'redis_error',\n      detalle_error: 'Redis no disponible durante la comprobación de idempotencia'\n    }\n  }];\n}\n\nconst cachedRaw = res.cached_event;\nif (cachedRaw !== null && cachedRaw !== undefined && cachedRaw !== '') {\n  let cached = null;\n  try {\n    cached = typeof cachedRaw === 'string' ? JSON.parse(cachedRaw) : cachedRaw;\n  } catch {\n    cached = null;\n  }\n  return [{\n    json: {\n      stop_flow: true,\n      should_log: false,\n      event_id: cached?.event_id ?? req.event_id,\n      decision: cached?.decision ?? 'block',\n      risk_score: typeof cached?.risk_score === 'number' ? cached.risk_score : 0,\n      reasons: Array.isArray(cached?.reasons) ? cached.reasons : [],\n      duplicate: true,\n      http_status: 409\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    stop_flow: false,\n    ...req\n  }\n}];"
+      },
+      "id": "wf08-code-idemp",
+      "name": "Code - Evaluar idempotencia y salud Redis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-continue-idemp",
+              "leftValue": "={{ $json.stop_flow }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf08-if-idemp",
+      "name": "IF - Continuar tras idempotencia?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1840,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-log-redis-err",
+              "leftValue": "={{ $json.should_log }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf08-if-log-early",
+      "name": "IF - Registrar error Redis?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2080,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "propertyName": "active_block",
+        "key": "={{ 'fraud:block:' + $json.cliente_id + ':' + $json.ip }}",
+        "options": {}
+      },
+      "id": "wf08-redis-block-check",
+      "name": "Redis - Consultar bloqueo temporal",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        2080,
+        120
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "incr",
+        "key": "={{ 'fraud:rl:min:' + $('Code - Validar firma y timestamp').first().json.cliente_id + ':' + $('Code - Validar firma y timestamp').first().json.ip }}",
+        "expire": true,
+        "ttl": 60
+      },
+      "id": "wf08-redis-rl-min",
+      "name": "Redis - Rate limit 60s",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        2320,
+        120
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "incr",
+        "key": "={{ 'fraud:rl:hour:' + $('Code - Validar firma y timestamp').first().json.cliente_id + ':' + $('Code - Validar firma y timestamp').first().json.ip }}",
+        "expire": true,
+        "ttl": 3600
+      },
+      "id": "wf08-redis-rl-hour",
+      "name": "Redis - Rate limit 1h",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        2560,
+        120
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const req = $('Code - Validar firma y timestamp').first().json;\nconst blockRes = $('Redis - Consultar bloqueo temporal').first().json;\nconst minRes = $('Redis - Rate limit 60s').first().json;\nconst hourRes = $('Redis - Rate limit 1h').first().json;\n\nfunction extractCounter(obj) {\n  if (!obj || typeof obj !== 'object') return NaN;\n  for (const [k, v] of Object.entries(obj)) {\n    if (k === 'error') continue;\n    const n = Number(v);\n    if (Number.isFinite(n)) return n;\n  }\n  return NaN;\n}\n\nif (blockRes.error || minRes.error || hourRes.error) {\n  return [{\n    json: {\n      event_id: req.event_id,\n      tipo: req.tipo,\n      cliente_id: req.cliente_id,\n      importe: req.importe,\n      ip: req.ip,\n      decision: 'block',\n      risk_score: 100,\n      reasons: ['redis_no_disponible'],\n      duplicate: false,\n      http_status: 500,\n      origen: 'redis_error',\n      detalle_error: 'Redis no disponible durante el control antifraude',\n      create_temp_block: false,\n      save_idempotency: false,\n      should_log: true\n    }\n  }];\n}\n\nconst activeBlock = blockRes.active_block;\nconst countMin = extractCounter(minRes);\nconst countHour = extractCounter(hourRes);\n\nconst LIMIT_PER_MINUTE = 20;\nconst LIMIT_PER_HOUR = 100;\nconst HIGH_AMOUNT_THRESHOLD = 1000;\n\nlet decision = 'allow';\nlet riskScore = 0;\nlet reasons = [];\nlet httpStatus = 200;\nlet origen = 'antifraude_ok';\nlet createTempBlock = false;\nlet shouldLog = false;\n\nif (activeBlock !== null && activeBlock !== undefined && activeBlock !== '') {\n  decision = 'block';\n  riskScore = 80;\n  reasons = ['cliente_bloqueado_temporalmente'];\n  httpStatus = 429;\n  origen = 'bloqueo_temporal';\n  shouldLog = true;\n} else if (countMin > LIMIT_PER_MINUTE || countHour > LIMIT_PER_HOUR) {\n  decision = 'block';\n  riskScore = 80;\n  if (countMin > LIMIT_PER_MINUTE) reasons.push('rate_limit_minuto_superado');\n  if (countHour > LIMIT_PER_HOUR) reasons.push('rate_limit_hora_superado');\n  httpStatus = 429;\n  origen = 'rate_limit';\n  createTempBlock = true;\n  shouldLog = true;\n} else if (req.importe >= HIGH_AMOUNT_THRESHOLD) {\n  decision = 'review';\n  riskScore = 60;\n  reasons = ['importe_alto'];\n  httpStatus = 200;\n  origen = 'revision_importe';\n  shouldLog = true;\n}\n\nreturn [{\n  json: {\n    event_id: req.event_id,\n    tipo: req.tipo,\n    cliente_id: req.cliente_id,\n    importe: req.importe,\n    ip: req.ip,\n    decision,\n    risk_score: riskScore,\n    reasons,\n    duplicate: false,\n    http_status: httpStatus,\n    origen,\n    detalle_error: reasons.join('; '),\n    create_temp_block: createTempBlock,\n    save_idempotency: true,\n    should_log: shouldLog,\n    cache_payload: {\n      event_id: req.event_id,\n      decision,\n      risk_score: riskScore,\n      reasons\n    }\n  }\n}];"
+      },
+      "id": "wf08-code-decision",
+      "name": "Code - Calcular decision y risk_score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2800,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-create-block",
+              "leftValue": "={{ $json.create_temp_block }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf08-if-temp-block",
+      "name": "IF - Crear bloqueo temporal?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3040,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "={{ 'fraud:block:' + $('Code - Calcular decision y risk_score').first().json.cliente_id + ':' + $('Code - Calcular decision y risk_score').first().json.ip }}",
+        "value": "blocked",
+        "expire": true,
+        "ttl": 300
+      },
+      "id": "wf08-redis-set-block",
+      "name": "Redis - Crear bloqueo temporal",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        3280,
+        40
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-save-idemp",
+              "leftValue": "={{ $('Code - Calcular decision y risk_score').first().json.save_idempotency }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf08-if-save-idemp",
+      "name": "IF - Guardar decision en Redis?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3520,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "={{ 'fraud:event:' + $('Code - Calcular decision y risk_score').first().json.event_id }}",
+        "value": "={{ JSON.stringify($('Code - Calcular decision y risk_score').first().json.cache_payload) }}",
+        "expire": true,
+        "ttl": 86400
+      },
+      "id": "wf08-redis-save-event",
+      "name": "Redis - Guardar decision event_id",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        3760,
+        40
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-should-log",
+              "leftValue": "={{ $('Code - Calcular decision y risk_score').first().json.should_log }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "wf08-if-log-final",
+      "name": "IF - Registrar bloqueo o revision?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4000,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "let decisionData = $input.first().json;\nif (!decisionData || decisionData.decision === undefined) {\n  try {\n    decisionData = $('Code - Calcular decision y risk_score').first().json;\n  } catch {\n    try {\n      decisionData = $('Code - Evaluar idempotencia y salud Redis').first().json;\n    } catch {\n      decisionData = $('Code - Validar firma y timestamp').first().json;\n    }\n  }\n}\n\nconst safePayload = {\n  event_id: decisionData.event_id ?? 'desconocido',\n  tipo: decisionData.tipo ?? null,\n  cliente_id: decisionData.cliente_id ?? null,\n  importe: decisionData.importe ?? null,\n  ip: decisionData.ip ?? null,\n  decision: decisionData.decision ?? 'block',\n  risk_score: decisionData.risk_score ?? 100,\n  reasons: Array.isArray(decisionData.reasons) ? decisionData.reasons : [],\n  http_status: decisionData.http_status ?? 500\n};\n\nreturn [{\n  json: {\n    ...safePayload,\n    duplicate: Boolean(decisionData.duplicate),\n    origen: decisionData.origen || 'antifraude',\n    detalle_error: decisionData.detalle_error || (safePayload.reasons.join('; ') || 'Bloqueo o revisión antifraude'),\n    payload_json: safePayload\n  }\n}];"
+      },
+      "id": "wf08-code-prepare-log",
+      "name": "Code - Preparar registro log_errores",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4240,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO log_errores (workflow_nombre, origen, detalle_error, payload_json)\nVALUES (\n  'WF-08',\n  '{{ String($json.origen).replace(/'/g, \"''\") }}',\n  '{{ String($json.detalle_error).replace(/'/g, \"''\") }}',\n  '{{ JSON.stringify($json.payload_json ?? {}).replace(/'/g, \"''\") }}'::jsonb\n)\nRETURNING id AS log_error_id;"
+      },
+      "id": "wf08-pg-log",
+      "name": "Postgres - Registrar bloqueo o revision",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4480,
+        360
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "let src = null;\ntry {\n  src = $('Code - Preparar registro log_errores').first().json;\n} catch {\n  // No pasó por log_errores\n}\nif (!src) {\n  try {\n    src = $('Code - Calcular decision y risk_score').first().json;\n  } catch {\n    // No llegó a cálculo de decisión\n  }\n}\nif (!src) {\n  try {\n    src = $('Code - Evaluar idempotencia y salud Redis').first().json;\n  } catch {\n    // No llegó a idempotencia\n  }\n}\nif (!src) {\n  src = $('Code - Validar firma y timestamp').first().json;\n}\n\nreturn [{\n  json: {\n    http_status: Number(src.http_status || 200),\n    response_body: {\n      event_id: src.event_id ?? 'desconocido',\n      decision: src.decision ?? 'block',\n      risk_score: typeof src.risk_score === 'number' ? src.risk_score : 100,\n      reasons: Array.isArray(src.reasons) ? src.reasons : [],\n      duplicate: Boolean(src.duplicate)\n    }\n  }\n}];"
+      },
+      "id": "wf08-code-response",
+      "name": "Code - Preparar respuesta HTTP",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4720,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.response_body }}",
+        "options": {
+          "responseCode": "={{ $json.http_status }}"
+        }
+      },
+      "id": "wf08-respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4960,
+        240
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "wf08-error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        160,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO log_errores (workflow_nombre, origen, detalle_error, payload_json)\nVALUES (\n  'WF-08',\n  '{{ String($json.execution?.lastNodeExecuted ?? \"error_interno\").replace(/'/g, \"''\") }}',\n  '{{ String($json.execution?.error?.message ?? \"Error interno desconocido\").replace(/'/g, \"''\") }}',\n  '{{ JSON.stringify({ execution_id: $json.execution?.id ?? null, last_node: $json.execution?.lastNodeExecuted ?? null, message: $json.execution?.error?.message ?? null }).replace(/'/g, \"''\") }}'::jsonb\n);"
+      },
+      "id": "wf08-pg-log-interno",
+      "name": "Postgres - Log error interno WF-08",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        400,
+        640
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook - WF-08 Check": {
+      "main": [
+        [
+          {
+            "node": "Code - Parsear entrada y preparar firma",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Parsear entrada y preparar firma": {
+      "main": [
+        [
+          {
+            "node": "Crypto - Calcular HMAC-SHA256",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Crypto - Calcular HMAC-SHA256": {
+      "main": [
+        [
+          {
+            "node": "Code - Validar firma y timestamp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Validar firma y timestamp": {
+      "main": [
+        [
+          {
+            "node": "IF - Firma y payload validos?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Firma y payload validos?": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Comprobar conectividad Redis",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code - Preparar registro log_errores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Comprobar conectividad Redis": {
+      "main": [
+        [
+          {
+            "node": "Code - Evaluar conectividad Redis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Evaluar conectividad Redis": {
+      "main": [
+        [
+          {
+            "node": "IF - Redis disponible?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Redis disponible?": {
+      "main": [
+        [
+          {
+            "node": "Redis - Consultar idempotencia",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code - Preparar registro log_errores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redis - Consultar idempotencia": {
+      "main": [
+        [
+          {
+            "node": "Code - Evaluar idempotencia y salud Redis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Evaluar idempotencia y salud Redis": {
+      "main": [
+        [
+          {
+            "node": "IF - Continuar tras idempotencia?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Continuar tras idempotencia?": {
+      "main": [
+        [
+          {
+            "node": "Redis - Consultar bloqueo temporal",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF - Registrar error Redis?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Registrar error Redis?": {
+      "main": [
+        [
+          {
+            "node": "Code - Preparar registro log_errores",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code - Preparar respuesta HTTP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redis - Consultar bloqueo temporal": {
+      "main": [
+        [
+          {
+            "node": "Redis - Rate limit 60s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redis - Rate limit 60s": {
+      "main": [
+        [
+          {
+            "node": "Redis - Rate limit 1h",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redis - Rate limit 1h": {
+      "main": [
+        [
+          {
+            "node": "Code - Calcular decision y risk_score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Calcular decision y risk_score": {
+      "main": [
+        [
+          {
+            "node": "IF - Crear bloqueo temporal?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Crear bloqueo temporal?": {
+      "main": [
+        [
+          {
+            "node": "Redis - Crear bloqueo temporal",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF - Guardar decision en Redis?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redis - Crear bloqueo temporal": {
+      "main": [
+        [
+          {
+            "node": "IF - Guardar decision en Redis?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Guardar decision en Redis?": {
+      "main": [
+        [
+          {
+            "node": "Redis - Guardar decision event_id",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF - Registrar bloqueo o revision?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redis - Guardar decision event_id": {
+      "main": [
+        [
+          {
+            "node": "IF - Registrar bloqueo o revision?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Registrar bloqueo o revision?": {
+      "main": [
+        [
+          {
+            "node": "Code - Preparar registro log_errores",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code - Preparar respuesta HTTP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Preparar registro log_errores": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Registrar bloqueo o revision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres - Registrar bloqueo o revision": {
+      "main": [
+        [
+          {
+            "node": "Code - Preparar respuesta HTTP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Preparar respuesta HTTP": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Log error interno WF-08",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
