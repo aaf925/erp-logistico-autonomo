@@ -1,0 +1,782 @@
+{
+    "name":  "[WF-02] Compras y facturación PDF",
+    "nodes":  [
+                  {
+                      "parameters":  {
+                                         "httpMethod":  "POST",
+                                         "path":  "wf-02-factura",
+                                         "responseMode":  "responseNode",
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "id":  "971e6f2f-6af4-4a02-9de1-4402b8048146",
+                      "name":  "Webhook Factura",
+                      "type":  "n8n-nodes-base.webhook",
+                      "typeVersion":  2,
+                      "position":  [
+                                       4944,
+                                       1792
+                                   ],
+                      "webhookId":  "wf-02-factura"
+                  },
+                  {
+                      "parameters":  {
+
+                                     },
+                      "id":  "587ef30d-49bb-464b-b115-34e4df515a85",
+                      "name":  "Ejecución Manual",
+                      "type":  "n8n-nodes-base.manualTrigger",
+                      "typeVersion":  1,
+                      "position":  [
+                                       4944,
+                                       1968
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const input = $input.first().json;\nconst rawId = input.body?.venta_id ?? input.query?.venta_id ?? input.venta_id;\nconst rawStr = rawId === null || rawId === undefined ? \u0027\u0027 : String(rawId).trim();\nconst isNumeric = /^[1-9]\\d*$/.test(rawStr);\n\nif (!isNumeric) {\n  return [{\n    json: {\n      valido: false,\n      venta_id: null,\n      venta_id_raw: rawStr,\n      origen: \u0027validacion_entrada\u0027,\n      detalle_error: `El parámetro venta_id es obligatorio y debe ser un entero positivo. Recibido: \u0027${rawStr}\u0027`,\n      payload_error: { venta_id_recibido: rawStr }\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    valido: true,\n    venta_id: Number(rawStr),\n    venta_id_raw: rawStr\n  }\n}];"
+                                     },
+                      "id":  "8e5202e3-2101-498e-8a73-d28b74d24884",
+                      "name":  "Validar venta_id",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       5184,
+                                       1872
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "conditions":  {
+                                                            "options":  {
+                                                                            "caseSensitive":  true,
+                                                                            "leftValue":  "",
+                                                                            "typeValidation":  "strict",
+                                                                            "version":  1
+                                                                        },
+                                                            "conditions":  [
+                                                                               {
+                                                                                   "id":  "cond-valido",
+                                                                                   "leftValue":  "={{ $json.valido }}",
+                                                                                   "rightValue":  true,
+                                                                                   "operator":  {
+                                                                                                    "type":  "boolean",
+                                                                                                    "operation":  "equals"
+                                                                                                }
+                                                                               }
+                                                                           ],
+                                                            "combinator":  "and"
+                                                        },
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "id":  "516fdd8d-9c5d-46dc-b4e8-0994d91cd90c",
+                      "name":  "¿venta_id válido?",
+                      "type":  "n8n-nodes-base.if",
+                      "typeVersion":  2.2,
+                      "position":  [
+                                       5408,
+                                       1872
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "operation":  "executeQuery",
+                                         "query":  "SELECT v.id, v.cantidad, v.total, v.estado, v.fecha_venta,\n       c.id AS cliente_id, c.nombre, c.email, c.direccion, c.ciudad,\n       p.id AS producto_id, p.external_id, p.nombre AS producto, p.precio\nFROM ventas v\nJOIN clientes c ON c.id = v.cliente_id\nJOIN productos p ON p.id = v.producto_id\nWHERE v.id = {{ $json.venta_id }};",
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "id":  "7e9fb868-8a10-4134-984e-4d15fcd30684",
+                      "name":  "Consultar Venta PostgreSQL",
+                      "type":  "n8n-nodes-base.postgres",
+                      "typeVersion":  2.5,
+                      "position":  [
+                                       5648,
+                                       1744
+                                   ],
+                      "alwaysOutputData":  true,
+                      "credentials":  {
+                                          "postgres":  {
+                                                           "id":  "AoctsRz2YZZET0Vs",
+                                                           "name":  "Postgres ERP"
+                                                       }
+                                      }
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const rows = $input.all().map(i =\u003e i.json).filter(r =\u003e r \u0026\u0026 r.id !== undefined);\nconst reqData = $(\u0027Validar venta_id\u0027).first().json;\n\nif (rows.length === 0) {\n  return [{\n    json: {\n      encontrada: false,\n      venta_id: reqData.venta_id,\n      origen: \u0027consulta_venta\u0027,\n      detalle_error: `No existe ninguna venta registrada con id=${reqData.venta_id}`,\n      payload_error: { venta_id: reqData.venta_id }\n    }\n  }];\n}\n\nconst v = rows[0];\nconst fechaObj = v.fecha_venta ? new Date(v.fecha_venta) : new Date();\nconst parts = new Intl.DateTimeFormat(\u0027en-CA\u0027, { timeZone: \u0027Europe/Madrid\u0027, year: \u0027numeric\u0027, month: \u00272-digit\u0027 }).formatToParts(fechaObj);\nconst anio = parts.find(p =\u003e p.type === \u0027year\u0027)?.value || String(fechaObj.getUTCFullYear());\nconst mes = parts.find(p =\u003e p.type === \u0027month\u0027)?.value || String(fechaObj.getUTCMonth() + 1).padStart(2, \u00270\u0027);\nconst fechaFormateada = fechaObj.toLocaleDateString(\u0027es-ES\u0027, { timeZone: \u0027Europe/Madrid\u0027, year: \u0027numeric\u0027, month: \u00272-digit\u0027, day: \u00272-digit\u0027 });\nconst numeroFactura = `FAC-${anio}-${v.id}`;\nconst rutaObjeto = `facturas/${anio}/${mes}/factura-${String(v.id).padStart(3, \u00270\u0027)}.pdf`;\nconst precioUnit = Number(v.precio).toFixed(2);\nconst totalFinal = Number(v.total).toFixed(2);\n\nconst esc = (str) =\u003e String(str ?? \u0027\u0027)\n  .replace(/\u0026/g, \u0027\u0026amp;\u0027)\n  .replace(/\u003c/g, \u0027\u0026lt;\u0027)\n  .replace(/\u003e/g, \u0027\u0026gt;\u0027)\n  .replace(/\"/g, \u0027\u0026quot;\u0027)\n  .replace(/\u0027/g, \u0027\u0026#39;\u0027);\n\nconst direccionCompleta = [v.direccion, v.ciudad].filter(Boolean).join(\u0027 · \u0027);\n\nconst html = `\u003c!DOCTYPE html\u003e\n\u003chtml lang=\"es\"\u003e\n\u003chead\u003e\n\u003cmeta charset=\"UTF-8\"\u003e\n\u003cstyle\u003e\n  @page { size: A4; margin: 18mm; }\n  body { font-family: \u0027DejaVu Sans\u0027, Arial, Helvetica, sans-serif; color: #1e293b; margin: 0; padding: 0; font-size: 13px; line-height: 1.5; }\n  .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid #0f172a; padding-bottom: 16px; margin-bottom: 24px; }\n  .brand h1 { margin: 0; font-size: 22px; color: #0f172a; letter-spacing: 0.5px; }\n  .brand p { margin: 4px 0 0; color: #64748b; font-size: 12px; }\n  .meta { text-align: right; }\n  .meta .badge { display: inline-block; background: #0f172a; color: #ffffff; padding: 4px 10px; border-radius: 4px; font-weight: bold; font-size: 13px; margin-bottom: 6px; }\n  .meta p { margin: 2px 0; font-size: 12px; color: #475569; }\n  .box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 14px 18px; margin-bottom: 24px; }\n  .box h2 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; color: #64748b; }\n  .box p { margin: 3px 0; }\n  table { width: 100%; border-collapse: collapse; margin-bottom: 24px; }\n  th { background: #0f172a; color: #ffffff; text-align: left; padding: 10px 12px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }\n  th.num, td.num { text-align: right; }\n  td { padding: 12px; border-bottom: 1px solid #e2e8f0; }\n  .totals { width: 42%; margin-left: auto; border-collapse: collapse; }\n  .totals td { padding: 8px 12px; border: none; }\n  .totals tr.grand td { background: #0f172a; color: #ffffff; font-weight: bold; font-size: 15px; border-radius: 4px; }\n  .footer { margin-top: 40px; padding-top: 12px; border-top: 1px solid #cbd5e1; font-size: 11px; color: #64748b; text-align: center; }\n\u003c/style\u003e\n\u003c/head\u003e\n\u003cbody\u003e\n  \u003cdiv class=\"header\"\u003e\n    \u003cdiv class=\"brand\"\u003e\n      \u003ch1\u003eERP LOGÍSTICO AUTÓNOMO\u003c/h1\u003e\n      \u003cp\u003eDocumento comercial de facturación · Auditoría interna\u003c/p\u003e\n    \u003c/div\u003e\n    \u003cdiv class=\"meta\"\u003e\n      \u003cdiv class=\"badge\"\u003e${esc(numeroFactura)}\u003c/div\u003e\n      \u003cp\u003e\u003cstrong\u003eFecha emisión:\u003c/strong\u003e ${esc(fechaFormateada)}\u003c/p\u003e\n      \u003cp\u003e\u003cstrong\u003eReferencia venta:\u003c/strong\u003e #${esc(v.id)} (${esc(v.estado)})\u003c/p\u003e\n    \u003c/div\u003e\n  \u003c/div\u003e\n  \u003cdiv class=\"box\"\u003e\n    \u003ch2\u003eDatos del Cliente\u003c/h2\u003e\n    \u003cp\u003e\u003cstrong\u003e${esc(v.nombre)}\u003c/strong\u003e\u003c/p\u003e\n    \u003cp\u003eEmail: ${esc(v.email || \u0027No registrado\u0027)}\u003c/p\u003e\n    ${direccionCompleta ? `\u003cp\u003eDirección: ${esc(direccionCompleta)}\u003c/p\u003e` : \u0027\u0027}\n  \u003c/div\u003e\n  \u003ctable\u003e\n    \u003cthead\u003e\n      \u003ctr\u003e\n        \u003cth\u003eConcepto / Producto\u003c/th\u003e\n        \u003cth\u003eRef.\u003c/th\u003e\n        \u003cth class=\"num\"\u003eCantidad\u003c/th\u003e\n        \u003cth class=\"num\"\u003ePrecio Unitario\u003c/th\u003e\n        \u003cth class=\"num\"\u003eImporte\u003c/th\u003e\n      \u003c/tr\u003e\n    \u003c/thead\u003e\n    \u003ctbody\u003e\n      \u003ctr\u003e\n        \u003ctd\u003e${esc(v.producto)}\u003c/td\u003e\n        \u003ctd\u003e${esc(v.external_id || \u0027-\u0027)}\u003c/td\u003e\n        \u003ctd class=\"num\"\u003e${esc(v.cantidad)}\u003c/td\u003e\n        \u003ctd class=\"num\"\u003e${esc(precioUnit)} €\u003c/td\u003e\n        \u003ctd class=\"num\"\u003e${esc(totalFinal)} €\u003c/td\u003e\n      \u003c/tr\u003e\n    \u003c/tbody\u003e\n  \u003c/table\u003e\n  \u003ctable class=\"totals\"\u003e\n    \u003ctr class=\"grand\"\u003e\n      \u003ctd\u003eTOTAL REGISTRADO\u003c/td\u003e\n      \u003ctd class=\"num\"\u003e${esc(totalFinal)} €\u003c/td\u003e\n    \u003c/tr\u003e\n  \u003c/table\u003e\n  \u003cdiv class=\"footer\"\u003e\n    Factura generada automáticamente por WF-02 · Ruta de archivo: ${esc(rutaObjeto)}\n  \u003c/div\u003e\n\u003c/body\u003e\n\u003c/html\u003e`;\n\nconst htmlBinary = await this.helpers.prepareBinaryData(Buffer.from(html, \u0027utf8\u0027), \u0027index.html\u0027, \u0027text/html\u0027);\n\nreturn [{\n  json: {\n    encontrada: true,\n    venta_id: Number(v.id),\n    numero_factura: numeroFactura,\n    anio,\n    ruta_objeto: rutaObjeto,\n    cliente_nombre: v.nombre,\n    cliente_email: (v.email || \u0027\u0027).trim(),\n    producto: v.producto,\n    cantidad: Number(v.cantidad),\n    precio_unitario: Number(v.precio),\n    total: Number(v.total)\n  },\n  binary: {\n    data: htmlBinary\n  }\n}];"
+                                     },
+                      "id":  "c4672235-8612-4210-a1ca-cdd24277ff0d",
+                      "name":  "Preparar HTML Factura",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       5872,
+                                       1744
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "conditions":  {
+                                                            "options":  {
+                                                                            "caseSensitive":  true,
+                                                                            "leftValue":  "",
+                                                                            "typeValidation":  "strict",
+                                                                            "version":  1
+                                                                        },
+                                                            "conditions":  [
+                                                                               {
+                                                                                   "id":  "cond-encontrada",
+                                                                                   "leftValue":  "={{ $json.encontrada }}",
+                                                                                   "rightValue":  true,
+                                                                                   "operator":  {
+                                                                                                    "type":  "boolean",
+                                                                                                    "operation":  "equals"
+                                                                                                }
+                                                                               }
+                                                                           ],
+                                                            "combinator":  "and"
+                                                        },
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "id":  "d7bbbbe7-21ff-4075-a5ca-3668da9a53e7",
+                      "name":  "¿Venta encontrada?",
+                      "type":  "n8n-nodes-base.if",
+                      "typeVersion":  2.2,
+                      "position":  [
+                                       6096,
+                                       1744
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "method":  "POST",
+                                         "url":  "http://gotenberg:3000/forms/chromium/convert/html",
+                                         "sendBody":  true,
+                                         "contentType":  "multipart-form-data",
+                                         "bodyParameters":  {
+                                                                "parameters":  [
+                                                                                   {
+                                                                                       "parameterType":  "formBinaryData",
+                                                                                       "name":  "files",
+                                                                                       "inputDataFieldName":  "data"
+                                                                                   }
+                                                                               ]
+                                                            },
+                                         "options":  {
+                                                         "response":  {
+                                                                          "response":  {
+                                                                                           "responseFormat":  "file"
+                                                                                       }
+                                                                      },
+                                                         "timeout":  20000
+                                                     }
+                                     },
+                      "id":  "0ee6594e-69a5-4045-a9cb-3f9b472a7d5c",
+                      "name":  "Convertir HTML a PDF (Gotenberg)",
+                      "type":  "n8n-nodes-base.httpRequest",
+                      "typeVersion":  4.2,
+                      "position":  [
+                                       6336,
+                                       1648
+                                   ],
+                      "onError":  "continueErrorOutput"
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const meta = $(\u0027Preparar HTML Factura\u0027).first().json;\nconst item = $input.first();\n\nif (item.json?.error || !item.binary?.data) {\n  return [{\n    json: {\n      pdf_valido: false,\n      venta_id: meta.venta_id,\n      origen: \u0027gotenberg\u0027,\n      detalle_error: `Error al generar PDF en Gotenberg: ${item.json?.error?.message || item.json?.message || \u0027Sin respuesta binaria\u0027}`,\n      payload_error: { venta_id: meta.venta_id, numero_factura: meta.numero_factura }\n    }\n  }];\n}\n\nconst pdfBuffer = await this.helpers.getBinaryDataBuffer(0, \u0027data\u0027);\nif (!pdfBuffer || pdfBuffer.length \u003c 100 || pdfBuffer.subarray(0, 5).toString(\u0027ascii\u0027) !== \u0027%PDF-\u0027) {\n  return [{\n    json: {\n      pdf_valido: false,\n      venta_id: meta.venta_id,\n      origen: \u0027validacion_pdf\u0027,\n      detalle_error: \u0027La respuesta de Gotenberg no contiene una cabecera %PDF- válida.\u0027,\n      payload_error: { venta_id: meta.venta_id, bytes: pdfBuffer ? pdfBuffer.length : 0 }\n    }\n  }];\n}\n\nconst pdfOutBinary = await this.helpers.prepareBinaryData(pdfBuffer, `factura-${String(meta.venta_id).padStart(3, \u00270\u0027)}.pdf`, \u0027application/pdf\u0027);\n\nconst smtpActivo = String($env.SMTP_ENABLED ?? \u0027true\u0027).toLowerCase() === \u0027true\u0027;\nconst tieneEmail = Boolean(meta.cliente_email \u0026\u0026 String(meta.cliente_email).trim() !== \u0027\u0027);\nconst debeEnviarSmtp = smtpActivo \u0026\u0026 tieneEmail;\n\nlet smtpEstado = \u0027Enviado por SMTP correctamente\u0027;\nif (!smtpActivo) {\n  smtpEstado = \u0027Envío SMTP omitido: SMTP no configurado en el entorno\u0027;\n} else if (!tieneEmail) {\n  smtpEstado = \u0027Envío SMTP omitido: cliente sin correo electrónico registrado\u0027;\n}\n\nreturn [{\n  json: {\n    pdf_valido: true,\n    venta_id: meta.venta_id,\n    numero_factura: meta.numero_factura,\n    bucket: \u0027erp-documentos\u0027,\n    ruta_objeto: meta.ruta_objeto,\n    ruta_minio: `erp-documentos/${meta.ruta_objeto}`,\n    tamano_bytes: pdfBuffer.length,\n    cliente_nombre: meta.cliente_nombre,\n    cliente_email: meta.cliente_email,\n    producto: meta.producto,\n    cantidad: meta.cantidad,\n    total: meta.total,\n    enviar_smtp: debeEnviarSmtp,\n    smtp_estado: smtpEstado\n  },\n  binary: {\n    pdf: pdfOutBinary\n  }\n}];"
+                                     },
+                      "id":  "5375ad38-8db5-4206-a146-67e12810211e",
+                      "name":  "Validar PDF",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       6576,
+                                       1632
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "conditions":  {
+                                                            "options":  {
+                                                                            "caseSensitive":  true,
+                                                                            "leftValue":  "",
+                                                                            "typeValidation":  "strict",
+                                                                            "version":  1
+                                                                        },
+                                                            "conditions":  [
+                                                                               {
+                                                                                   "id":  "cond-pdf-valido",
+                                                                                   "leftValue":  "={{ $json.pdf_valido }}",
+                                                                                   "rightValue":  true,
+                                                                                   "operator":  {
+                                                                                                    "type":  "boolean",
+                                                                                                    "operation":  "equals"
+                                                                                                }
+                                                                               }
+                                                                           ],
+                                                            "combinator":  "and"
+                                                        },
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "id":  "75bde17d-a0c6-40ad-b45f-bc738745340b",
+                      "name":  "¿PDF válido?",
+                      "type":  "n8n-nodes-base.if",
+                      "typeVersion":  2.2,
+                      "position":  [
+                                       6784,
+                                       1632
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "resource":  "bucket",
+                                         "name":  "erp-documentos",
+                                         "additionalFields":  {
+
+                                                              }
+                                     },
+                      "id":  "1dcbba92-ff04-43a9-b3a2-8d6ef9aa6aae",
+                      "name":  "Asegurar Bucket MinIO",
+                      "type":  "n8n-nodes-base.s3",
+                      "typeVersion":  1,
+                      "position":  [
+                                       7008,
+                                       1456
+                                   ],
+                      "credentials":  {
+                                          "s3":  {
+                                                     "id":  "BI9ADd6jJwzQwolI",
+                                                     "name":  "MinIO ERP"
+                                                 }
+                                      },
+                      "onError":  "continueErrorOutput"
+                  },
+                  {
+                      "parameters":  {
+                                         "mode":  "combine",
+                                         "combineBy":  "combineByPosition",
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "id":  "0a4a0ce2-0fc3-4796-8f6e-43e52848c17b",
+                      "name":  "Combinar PDF y Bucket",
+                      "type":  "n8n-nodes-base.merge",
+                      "typeVersion":  3,
+                      "position":  [
+                                       7264,
+                                       1568
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "operation":  "upload",
+                                         "bucketName":  "erp-documentos",
+                                         "fileName":  "={{ $(\u0027Validar PDF\u0027).first().json.ruta_objeto }}",
+                                         "binaryPropertyName":  "pdf",
+                                         "additionalFields":  {
+
+                                                              }
+                                     },
+                      "id":  "659d7826-82ad-46d8-afc1-ffce0e7f9bca",
+                      "name":  "Subir PDF a MinIO",
+                      "type":  "n8n-nodes-base.s3",
+                      "typeVersion":  1,
+                      "position":  [
+                                       7488,
+                                       1552
+                                   ],
+                      "credentials":  {
+                                          "s3":  {
+                                                     "id":  "BI9ADd6jJwzQwolI",
+                                                     "name":  "MinIO ERP"
+                                                 }
+                                      },
+                      "onError":  "continueErrorOutput"
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const meta = $(\u0027Validar PDF\u0027).first().json;\nconst errItem = $input.first().json;\nreturn [{\n  json: {\n    venta_id: meta.venta_id,\n    origen: \u0027minio\u0027,\n    detalle_error: `Fallo subiendo PDF a MinIO: ${errItem.error?.message || errItem.message || \u0027MinIO no disponible\u0027}`,\n    payload_error: { venta_id: meta.venta_id, bucket: meta.bucket, ruta_objeto: meta.ruta_objeto }\n  }\n}];"
+                                     },
+                      "id":  "537a3a4e-b33c-426f-a58a-f102a3fb8df2",
+                      "name":  "Formatear Error MinIO",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       7728,
+                                       1712
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "conditions":  {
+                                                            "options":  {
+                                                                            "caseSensitive":  true,
+                                                                            "leftValue":  "",
+                                                                            "typeValidation":  "strict",
+                                                                            "version":  1
+                                                                        },
+                                                            "conditions":  [
+                                                                               {
+                                                                                   "id":  "cond-smtp",
+                                                                                   "leftValue":  "={{ $(\u0027Validar PDF\u0027).first().json.enviar_smtp }}",
+                                                                                   "rightValue":  true,
+                                                                                   "operator":  {
+                                                                                                    "type":  "boolean",
+                                                                                                    "operation":  "equals"
+                                                                                                }
+                                                                               }
+                                                                           ],
+                                                            "combinator":  "and"
+                                                        },
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "id":  "26980676-f769-47b1-89a9-6209295c7b91",
+                      "name":  "¿Enviar por SMTP?",
+                      "type":  "n8n-nodes-base.if",
+                      "typeVersion":  2.2,
+                      "position":  [
+                                       7728,
+                                       1504
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "fromEmail":  "noreply@erp.local",
+                                         "toEmail":  "={{ $(\u0027Validar PDF\u0027).first().json.cliente_email }}",
+                                         "subject":  "={{ \u0027Factura \u0027 + $(\u0027Validar PDF\u0027).first().json.numero_factura + \u0027 - ERP Logístico Autónomo\u0027 }}",
+                                         "emailFormat":  "text",
+                                         "text":  "={{ \u0027Hola \u0027 + $(\u0027Validar PDF\u0027).first().json.cliente_nombre + \u0027,\\n\\nAdjuntamos la factura \u0027 + $(\u0027Validar PDF\u0027).first().json.numero_factura + \u0027 correspondiente a su compra de \u0027 + $(\u0027Validar PDF\u0027).first().json.producto + \u0027.\\n\\nUn saludo,\\nERP Logístico Autónomo\u0027 }}",
+                                         "options":  {
+                                                         "attachments":  "pdf",
+                                                         "fileAttachments":  ""
+                                                     }
+                                     },
+                      "id":  "684105d5-7f6f-4dbe-b782-d721fd964ed2",
+                      "name":  "Enviar Factura SMTP",
+                      "type":  "n8n-nodes-base.emailSend",
+                      "typeVersion":  2.1,
+                      "position":  [
+                                       8160,
+                                       1280
+                                   ],
+                      "webhookId":  "85e6cbac-c399-4e90-8e79-ef538f6ffc97",
+                      "credentials":  {
+                                          "smtp":  {
+                                                       "id":  "itfxvzkzM0jD1sSH",
+                                                       "name":  "SMTP account"
+                                                   }
+                                      },
+                      "onError":  "continueErrorOutput"
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const base = $(\u0027Validar PDF\u0027).first().json;\nconst errItem = $input.first().json;\nreturn [{\n  json: {\n    venta_id: base.venta_id,\n    origen: \u0027smtp\u0027,\n    detalle_error: `Fallo al enviar factura por SMTP: ${errItem.error?.message || errItem.message || \u0027Error SMTP\u0027}`,\n    payload_error: { venta_id: base.venta_id, email: base.cliente_email, ruta_minio: base.ruta_minio }\n  }\n}];"
+                                     },
+                      "id":  "1a5d1303-3c08-407c-a34f-7067e5b9ae45",
+                      "name":  "Formatear Error SMTP",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       8528,
+                                       1584
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const meta = $(\u0027Preparar HTML Factura\u0027).first().json;\nconst errItem = $input.first().json;\nreturn [{\n  json: {\n    venta_id: meta.venta_id,\n    origen: \u0027gotenberg\u0027,\n    detalle_error: `Gotenberg no disponible o error HTTP: ${errItem.error?.message || errItem.message || \u0027Timeout/Conexión rechazada\u0027}`,\n    payload_error: { venta_id: meta.venta_id, numero_factura: meta.numero_factura }\n  }\n}];"
+                                     },
+                      "id":  "8e37147b-6360-4b28-8524-627084f83d86",
+                      "name":  "Formatear Error Gotenberg",
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       6576,
+                                       1808
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "operation":  "executeQuery",
+                                         "query":  "INSERT INTO log_errores (workflow_nombre, origen, detalle_error, payload_json)\nVALUES (\n  \u0027WF-02\u0027,\n  \u0027{{ String($json.origen || \"desconocido\").replace(/\u0027/g, \"\u0027\u0027\") }}\u0027,\n  \u0027{{ String($json.detalle_error || \"Error no especificado\").replace(/\u0027/g, \"\u0027\u0027\") }}\u0027,\n  \u0027{{ JSON.stringify($json.payload_error || {}).replace(/\u0027/g, \"\u0027\u0027\") }}\u0027::jsonb\n)\nRETURNING id, workflow_nombre, origen, detalle_error, fecha_error;",
+                                         "options":  {
+
+                                                     }
+                                     },
+                      "id":  "6db230c4-c49b-4c5c-80ae-32cbd2642c5b",
+                      "name":  "Registrar Error en log_errores",
+                      "type":  "n8n-nodes-base.postgres",
+                      "typeVersion":  2.5,
+                      "position":  [
+                                       8192,
+                                       1936
+                                   ],
+                      "credentials":  {
+                                          "postgres":  {
+                                                           "id":  "AoctsRz2YZZET0Vs",
+                                                           "name":  "Postgres ERP"
+                                                       }
+                                      }
+                  },
+                  {
+                      "parameters":  {
+                                         "respondWith":  "json",
+                                         "responseBody":  "={{ {\n  status: \u0027ok\u0027,\n  workflow: \u0027WF-02\u0027,\n  venta_id: $(\u0027Validar PDF\u0027).first().json.venta_id,\n  numero_factura: $(\u0027Validar PDF\u0027).first().json.numero_factura,\n  ruta_objeto: $(\u0027Validar PDF\u0027).first().json.ruta_objeto,\n  ruta_minio: $(\u0027Validar PDF\u0027).first().json.ruta_minio,\n  tamano_bytes: $(\u0027Validar PDF\u0027).first().json.tamano_bytes,\n  smtp_estado: $(\u0027Validar PDF\u0027).first().json.smtp_estado\n} }}",
+                                         "options":  {
+                                                         "responseCode":  200
+                                                     }
+                                     },
+                      "id":  "9623900d-496a-4782-a9e3-8b4224f6b720",
+                      "name":  "Responder OK",
+                      "type":  "n8n-nodes-base.respondToWebhook",
+                      "typeVersion":  1.1,
+                      "position":  [
+                                       8512,
+                                       1312
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "respondWith":  "json",
+                                         "responseBody":  "={{ {\n  status: \u0027error\u0027,\n  workflow: \u0027WF-02\u0027,\n  log_error_id: $json.id,\n  origen: $json.origen,\n  detalle: $json.detalle_error\n} }}",
+                                         "options":  {
+                                                         "responseCode":  422
+                                                     }
+                                     },
+                      "id":  "102fd3cd-a0ff-4b77-af97-b625b9b6574a",
+                      "name":  "Responder Error Controlado",
+                      "type":  "n8n-nodes-base.respondToWebhook",
+                      "typeVersion":  1.1,
+                      "position":  [
+                                       8480,
+                                       1936
+                                   ]
+                  },
+                  {
+                      "parameters":  {
+                                         "jsCode":  "const itemValido = $(\u0027Validar PDF\u0027).first();\nreturn [{\n  json: itemValido.json,\n  binary: itemValido.binary\n}];"
+                                     },
+                      "type":  "n8n-nodes-base.code",
+                      "typeVersion":  2,
+                      "position":  [
+                                       7920,
+                                       1296
+                                   ],
+                      "id":  "eb99586f-a7c3-4c50-9b07-c2e724bd8d06",
+                      "name":  "Code in JavaScript"
+                  }
+              ],
+    "pinData":  {
+
+                },
+    "connections":  {
+                        "Webhook Factura":  {
+                                                "main":  [
+                                                             [
+                                                                 {
+                                                                     "node":  "Validar venta_id",
+                                                                     "type":  "main",
+                                                                     "index":  0
+                                                                 }
+                                                             ]
+                                                         ]
+                                            },
+                        "Ejecución Manual":  {
+                                                 "main":  [
+                                                              [
+                                                                  {
+                                                                      "node":  "Validar venta_id",
+                                                                      "type":  "main",
+                                                                      "index":  0
+                                                                  }
+                                                              ]
+                                                          ]
+                                             },
+                        "Validar venta_id":  {
+                                                 "main":  [
+                                                              [
+                                                                  {
+                                                                      "node":  "¿venta_id válido?",
+                                                                      "type":  "main",
+                                                                      "index":  0
+                                                                  }
+                                                              ]
+                                                          ]
+                                             },
+                        "¿venta_id válido?":  {
+                                                  "main":  [
+                                                               [
+                                                                   {
+                                                                       "node":  "Consultar Venta PostgreSQL",
+                                                                       "type":  "main",
+                                                                       "index":  0
+                                                                   }
+                                                               ],
+                                                               [
+                                                                   {
+                                                                       "node":  "Registrar Error en log_errores",
+                                                                       "type":  "main",
+                                                                       "index":  0
+                                                                   }
+                                                               ]
+                                                           ]
+                                              },
+                        "Consultar Venta PostgreSQL":  {
+                                                           "main":  [
+                                                                        [
+                                                                            {
+                                                                                "node":  "Preparar HTML Factura",
+                                                                                "type":  "main",
+                                                                                "index":  0
+                                                                            }
+                                                                        ]
+                                                                    ]
+                                                       },
+                        "Preparar HTML Factura":  {
+                                                      "main":  [
+                                                                   [
+                                                                       {
+                                                                           "node":  "¿Venta encontrada?",
+                                                                           "type":  "main",
+                                                                           "index":  0
+                                                                       }
+                                                                   ]
+                                                               ]
+                                                  },
+                        "¿Venta encontrada?":  {
+                                                   "main":  [
+                                                                [
+                                                                    {
+                                                                        "node":  "Convertir HTML a PDF (Gotenberg)",
+                                                                        "type":  "main",
+                                                                        "index":  0
+                                                                    }
+                                                                ],
+                                                                [
+                                                                    {
+                                                                        "node":  "Registrar Error en log_errores",
+                                                                        "type":  "main",
+                                                                        "index":  0
+                                                                    }
+                                                                ]
+                                                            ]
+                                               },
+                        "Convertir HTML a PDF (Gotenberg)":  {
+                                                                 "main":  [
+                                                                              [
+                                                                                  {
+                                                                                      "node":  "Validar PDF",
+                                                                                      "type":  "main",
+                                                                                      "index":  0
+                                                                                  }
+                                                                              ],
+                                                                              [
+                                                                                  {
+                                                                                      "node":  "Formatear Error Gotenberg",
+                                                                                      "type":  "main",
+                                                                                      "index":  0
+                                                                                  }
+                                                                              ]
+                                                                          ]
+                                                             },
+                        "Validar PDF":  {
+                                            "main":  [
+                                                         [
+                                                             {
+                                                                 "node":  "¿PDF válido?",
+                                                                 "type":  "main",
+                                                                 "index":  0
+                                                             }
+                                                         ]
+                                                     ]
+                                        },
+                        "¿PDF válido?":  {
+                                             "main":  [
+                                                          [
+                                                              {
+                                                                  "node":  "Asegurar Bucket MinIO",
+                                                                  "type":  "main",
+                                                                  "index":  0
+                                                              },
+                                                              {
+                                                                  "node":  "Combinar PDF y Bucket",
+                                                                  "type":  "main",
+                                                                  "index":  0
+                                                              }
+                                                          ],
+                                                          [
+                                                              {
+                                                                  "node":  "Registrar Error en log_errores",
+                                                                  "type":  "main",
+                                                                  "index":  0
+                                                              }
+                                                          ]
+                                                      ]
+                                         },
+                        "Asegurar Bucket MinIO":  {
+                                                      "main":  [
+                                                                   [
+                                                                       {
+                                                                           "node":  "Combinar PDF y Bucket",
+                                                                           "type":  "main",
+                                                                           "index":  1
+                                                                       }
+                                                                   ],
+                                                                   [
+                                                                       {
+                                                                           "node":  "Combinar PDF y Bucket",
+                                                                           "type":  "main",
+                                                                           "index":  1
+                                                                       }
+                                                                   ]
+                                                               ]
+                                                  },
+                        "Combinar PDF y Bucket":  {
+                                                      "main":  [
+                                                                   [
+                                                                       {
+                                                                           "node":  "Subir PDF a MinIO",
+                                                                           "type":  "main",
+                                                                           "index":  0
+                                                                       }
+                                                                   ]
+                                                               ]
+                                                  },
+                        "Subir PDF a MinIO":  {
+                                                  "main":  [
+                                                               [
+                                                                   {
+                                                                       "node":  "¿Enviar por SMTP?",
+                                                                       "type":  "main",
+                                                                       "index":  0
+                                                                   }
+                                                               ],
+                                                               [
+                                                                   {
+                                                                       "node":  "Formatear Error MinIO",
+                                                                       "type":  "main",
+                                                                       "index":  0
+                                                                   }
+                                                               ]
+                                                           ]
+                                              },
+                        "Formatear Error MinIO":  {
+                                                      "main":  [
+                                                                   [
+                                                                       {
+                                                                           "node":  "Registrar Error en log_errores",
+                                                                           "type":  "main",
+                                                                           "index":  0
+                                                                       }
+                                                                   ]
+                                                               ]
+                                                  },
+                        "¿Enviar por SMTP?":  {
+                                                  "main":  [
+                                                               [
+                                                                   {
+                                                                       "node":  "Code in JavaScript",
+                                                                       "type":  "main",
+                                                                       "index":  0
+                                                                   }
+                                                               ],
+                                                               [
+                                                                   {
+                                                                       "node":  "Responder OK",
+                                                                       "type":  "main",
+                                                                       "index":  0
+                                                                   }
+                                                               ]
+                                                           ]
+                                              },
+                        "Enviar Factura SMTP":  {
+                                                    "main":  [
+                                                                 [
+                                                                     {
+                                                                         "node":  "Responder OK",
+                                                                         "type":  "main",
+                                                                         "index":  0
+                                                                     }
+                                                                 ],
+                                                                 [
+                                                                     {
+                                                                         "node":  "Formatear Error SMTP",
+                                                                         "type":  "main",
+                                                                         "index":  0
+                                                                     }
+                                                                 ]
+                                                             ]
+                                                },
+                        "Formatear Error SMTP":  {
+                                                     "main":  [
+                                                                  [
+                                                                      {
+                                                                          "node":  "Registrar Error en log_errores",
+                                                                          "type":  "main",
+                                                                          "index":  0
+                                                                      }
+                                                                  ]
+                                                              ]
+                                                 },
+                        "Formatear Error Gotenberg":  {
+                                                          "main":  [
+                                                                       [
+                                                                           {
+                                                                               "node":  "Registrar Error en log_errores",
+                                                                               "type":  "main",
+                                                                               "index":  0
+                                                                           }
+                                                                       ]
+                                                                   ]
+                                                      },
+                        "Registrar Error en log_errores":  {
+                                                               "main":  [
+                                                                            [
+                                                                                {
+                                                                                    "node":  "Responder Error Controlado",
+                                                                                    "type":  "main",
+                                                                                    "index":  0
+                                                                                }
+                                                                            ]
+                                                                        ]
+                                                           },
+                        "Code in JavaScript":  {
+                                                   "main":  [
+                                                                [
+                                                                    {
+                                                                        "node":  "Enviar Factura SMTP",
+                                                                        "type":  "main",
+                                                                        "index":  0
+                                                                    }
+                                                                ]
+                                                            ]
+                                               }
+                    },
+    "active":  true,
+    "settings":  {
+                     "executionOrder":  "v1",
+                     "binaryMode":  "separate"
+                 },
+    "versionId":  "83135e25-b572-4003-b86a-256ee9af0203",
+    "meta":  {
+                 "templateCredsSetupCompleted":  true,
+                 "instanceId":  "f52b6983845e8bd7dce9ebe51a7d3ebea8607da141d8025b3ac351bfee897aa6"
+             },
+    "nodeGroups":  [
+
+                   ],
+    "id":  "LcrOPWtcdLiAdAIU",
+    "tags":  [
+
+             ]
+}
