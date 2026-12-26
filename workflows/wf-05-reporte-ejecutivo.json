@@ -1,0 +1,774 @@
+{
+  "name": "[WF-05] Reporte ejecutivo diario en Excel",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 6,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "a1111111-1111-4111-8111-111111111101",
+      "name": "Programación Diaria 06:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        240
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "a1111111-1111-4111-8111-111111111102",
+      "name": "Ejecución Manual",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first()?.json ?? {};\nconst fechaInput = String(input.fecha ?? input.body?.fecha ?? '').trim();\n\nfunction getMadridDateString(dateObj) {\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: 'Europe/Madrid',\n    year: 'numeric',\n    month: '2-digit',\n    day: '2-digit'\n  }).formatToParts(dateObj);\n  const map = Object.fromEntries(parts.map(p => [p.type, p.value]));\n  return `${map.year}-${map.month}-${map.day}`;\n}\n\nlet fechaReporte = '';\nlet modo = 'automatico_ayer';\n\nif (fechaInput !== '') {\n  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(fechaInput)) {\n    throw new Error(`Formato de fecha inválido: '${fechaInput}'. Debe ser YYYY-MM-DD.`);\n  }\n  const testDate = new Date(`${fechaInput}T12:00:00Z`);\n  if (Number.isNaN(testDate.getTime()) || testDate.toISOString().slice(0, 10) !== fechaInput) {\n    throw new Error(`Fecha inexistente: '${fechaInput}'.`);\n  }\n  fechaReporte = fechaInput;\n  modo = 'manual_fecha_concreta';\n} else {\n  const hoyMadrid = getMadridDateString(new Date());\n  const mediodiaHoy = new Date(`${hoyMadrid}T12:00:00Z`);\n  mediodiaHoy.setUTCDate(mediodiaHoy.getUTCDate() - 1);\n  fechaReporte = mediodiaHoy.toISOString().slice(0, 10);\n}\n\nconst bucket = String($env.MINIO_BUCKET || 'erp-documentos').trim();\nconst rutaObjeto = `reportes/diarios/${fechaReporte}/reporte-ejecutivo.xlsx`;\n\nreturn [{\n  json: {\n    fecha_reporte: fechaReporte,\n    zona_horaria: 'Europe/Madrid',\n    modo_ejecucion: modo,\n    bucket,\n    ruta_objeto: rutaObjeto,\n    ruta_minio: `${bucket}/${rutaObjeto}`\n  }\n}];"
+      },
+      "id": "a1111111-1111-4111-8111-111111111103",
+      "name": "Calcular Rango Fecha",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  COUNT(*)::int AS total_ventas,\n  COALESCE(SUM(total), 0)::numeric(12,2) AS ingresos_totales,\n  COALESCE(ROUND(AVG(total), 2), 0)::numeric(12,2) AS ticket_medio\nFROM ventas\nWHERE fecha_venta >= ('{{ $('Calcular Rango Fecha').first().json.fecha_reporte }} 00:00:00'::timestamp AT TIME ZONE 'Europe/Madrid')\n  AND fecha_venta < (('{{ $('Calcular Rango Fecha').first().json.fecha_reporte }} 00:00:00'::timestamp AT TIME ZONE 'Europe/Madrid') + INTERVAL '1 day')\n  AND estado <> 'cancelada';",
+        "options": {}
+      },
+      "id": "a1111111-1111-4111-8111-111111111104",
+      "name": "Consultar Ventas e Ingresos",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        680,
+        320
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "AoctsRz2YZZET0Vs",
+          "name": "Postgres ERP"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  estado,\n  COUNT(*)::int AS total\nFROM devoluciones\nWHERE fecha_solicitud >= ('{{ $('Calcular Rango Fecha').first().json.fecha_reporte }} 00:00:00'::timestamp AT TIME ZONE 'Europe/Madrid')\n  AND fecha_solicitud < (('{{ $('Calcular Rango Fecha').first().json.fecha_reporte }} 00:00:00'::timestamp AT TIME ZONE 'Europe/Madrid') + INTERVAL '1 day')\nGROUP BY estado\nORDER BY total DESC, estado ASC;",
+        "options": {}
+      },
+      "id": "a1111111-1111-4111-8111-111111111105",
+      "name": "Consultar Devoluciones por Estado",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        920,
+        320
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "AoctsRz2YZZET0Vs",
+          "name": "Postgres ERP"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  id,\n  external_id,\n  nombre,\n  categoria,\n  precio,\n  stock,\n  stock_minimo,\n  (stock_minimo - stock)::int AS deficit\nFROM productos\nWHERE stock <= stock_minimo\nORDER BY (stock - stock_minimo) ASC, nombre ASC;",
+        "options": {}
+      },
+      "id": "a1111111-1111-4111-8111-111111111106",
+      "name": "Consultar Stock Bajo",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1160,
+        320
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "AoctsRz2YZZET0Vs",
+          "name": "Postgres ERP"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  o.id,\n  o.producto_id,\n  p.external_id,\n  p.nombre AS producto,\n  o.cantidad,\n  o.estado,\n  o.fecha_creacion\nFROM ordenes_reposicion o\nJOIN productos p ON p.id = o.producto_id\nWHERE o.estado IN ('pendiente', 'aprobada', 'en_transito')\nORDER BY o.fecha_creacion ASC, o.id ASC;",
+        "options": {}
+      },
+      "id": "a1111111-1111-4111-8111-111111111107",
+      "name": "Consultar Reposiciones Abiertas",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1400,
+        320
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "AoctsRz2YZZET0Vs",
+          "name": "Postgres ERP"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  id,\n  workflow_nombre,\n  origen,\n  detalle_error,\n  fecha_error\nFROM log_errores\nWHERE resuelto = FALSE\n  AND fecha_error >= ('{{ $('Calcular Rango Fecha').first().json.fecha_reporte }} 00:00:00'::timestamp AT TIME ZONE 'Europe/Madrid')\n  AND fecha_error < (('{{ $('Calcular Rango Fecha').first().json.fecha_reporte }} 00:00:00'::timestamp AT TIME ZONE 'Europe/Madrid') + INTERVAL '1 day')\nORDER BY fecha_error DESC, id DESC;",
+        "options": {}
+      },
+      "id": "a1111111-1111-4111-8111-111111111108",
+      "name": "Consultar Errores No Resueltos",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1640,
+        320
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "AoctsRz2YZZET0Vs",
+          "name": "Postgres ERP"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  p.id,\n  p.external_id,\n  p.nombre AS producto,\n  p.categoria,\n  SUM(v.cantidad)::int AS unidades_vendidas,\n  COALESCE(SUM(v.total), 0)::numeric(12,2) AS ingresos_producto\nFROM ventas v\nJOIN productos p ON p.id = v.producto_id\nWHERE v.fecha_venta >= ('{{ $('Calcular Rango Fecha').first().json.fecha_reporte }} 00:00:00'::timestamp AT TIME ZONE 'Europe/Madrid')\n  AND v.fecha_venta < (('{{ $('Calcular Rango Fecha').first().json.fecha_reporte }} 00:00:00'::timestamp AT TIME ZONE 'Europe/Madrid') + INTERVAL '1 day')\n  AND v.estado <> 'cancelada'\nGROUP BY p.id, p.external_id, p.nombre, p.categoria\nORDER BY unidades_vendidas DESC, ingresos_producto DESC, p.nombre ASC\nLIMIT 5;",
+        "options": {}
+      },
+      "id": "a1111111-1111-4111-8111-111111111109",
+      "name": "Consultar Top 5 Productos",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1880,
+        320
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "AoctsRz2YZZET0Vs",
+          "name": "Postgres ERP"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Calcular Rango Fecha').first().json;\nconst ventasRow = $('Consultar Ventas e Ingresos').all().map(i => i.json).find(r => r && r.total_ventas !== undefined) || {\n  total_ventas: 0,\n  ingresos_totales: 0,\n  ticket_medio: 0\n};\n\nconst devoluciones = $('Consultar Devoluciones por Estado').all().map(i => i.json).filter(r => r && r.estado !== undefined);\nconst stockBajo = $('Consultar Stock Bajo').all().map(i => i.json).filter(r => r && r.id !== undefined);\nconst reposiciones = $('Consultar Reposiciones Abiertas').all().map(i => i.json).filter(r => r && r.id !== undefined);\nconst errores = $('Consultar Errores No Resueltos').all().map(i => i.json).filter(r => r && r.id !== undefined);\nconst topProductos = $('Consultar Top 5 Productos').all().map(i => i.json).filter(r => r && r.id !== undefined);\n\nconst totalVentas = Number(ventasRow.total_ventas || 0);\nconst ingresosTotales = Number(ventasRow.ingresos_totales || 0);\nconst ticketMedio = Number(ventasRow.ticket_medio || 0);\nconst totalDevoluciones = devoluciones.reduce((acc, d) => acc + Number(d.total || 0), 0);\n\nconst intVal = v => ({ t: 'int', v: Number(v || 0) });\nconst decVal = v => ({ t: 'dec', v: Number(Number(v || 0).toFixed(2)) });\n\nconst sheets = [\n  {\n    name: 'Resumen',\n    title: `REPORTE EJECUTIVO DIARIO - ${meta.fecha_reporte} (${meta.zona_horaria})`,\n    headers: ['Área', 'Indicador Ejecutivo', 'Valor', 'Unidad / Detalle'],\n    rows: [\n      ['Periodo', 'Fecha analizada', meta.fecha_reporte, `Modo: ${meta.modo_ejecucion}`],\n      ['Ventas', 'Ventas válidas (excluye canceladas)', intVal(totalVentas), 'operaciones'],\n      ['Ventas', 'Ingresos totales', decVal(ingresosTotales), 'EUR'],\n      ['Ventas', 'Ticket medio', decVal(ticketMedio), 'EUR / venta'],\n      ['Devoluciones', 'Solicitudes de devolución', intVal(totalDevoluciones), 'solicitudes'],\n      ['Inventario', 'Productos con stock <= stock_minimo', intVal(stockBajo.length), 'productos en alerta'],\n      ['Inventario', 'Órdenes de reposición abiertas', intVal(reposiciones.length), 'órdenes activas'],\n      ['Comercial', 'Productos en Top 5 vendidos', intVal(topProductos.length), 'productos'],\n      ['Sistema', 'Errores no resueltos del periodo', intVal(errores.length), 'incidencias pendientes']\n    ]\n  },\n  {\n    name: 'Top_Productos',\n    title: `TOP 5 PRODUCTOS MÁS VENDIDOS - ${meta.fecha_reporte}`,\n    headers: ['Posición', 'Referencia', 'Producto', 'Categoría', 'Unidades Vendidas', 'Ingresos (EUR)'],\n    rows: topProductos.length > 0\n      ? topProductos.map((p, idx) => [\n          intVal(idx + 1),\n          p.external_id || '-',\n          p.producto,\n          p.categoria || '-',\n          intVal(p.unidades_vendidas),\n          decVal(p.ingresos_producto)\n        ])\n      : [['-', '-', 'Sin productos vendidos en el periodo analizado', '-', intVal(0), decVal(0)]]\n  },\n  {\n    name: 'Stock_Bajo',\n    title: `PRODUCTOS CON STOCK BAJO O EN EL MÍNIMO - ${meta.fecha_reporte}`,\n    headers: ['Referencia', 'Producto', 'Categoría', 'Precio Unitario (EUR)', 'Stock Actual', 'Stock Mínimo', 'Déficit', 'Estado'],\n    rows: stockBajo.length > 0\n      ? stockBajo.map(s => [\n          s.external_id || '-',\n          s.nombre,\n          s.categoria || '-',\n          decVal(s.precio),\n          intVal(s.stock),\n          intVal(s.stock_minimo),\n          intVal(s.deficit),\n          Number(s.stock) === Number(s.stock_minimo) ? 'En el mínimo' : 'Por debajo del mínimo'\n        ])\n      : [['-', 'Todos los productos superan el stock mínimo', '-', decVal(0), intVal(0), intVal(0), intVal(0), 'OK']]\n  },\n  {\n    name: 'Reposiciones',\n    title: `ÓRDENES DE REPOSICIÓN ABIERTAS - ${meta.fecha_reporte}`,\n    headers: ['ID Orden', 'Referencia', 'Producto', 'Cantidad Solicitada', 'Estado', 'Fecha Creación'],\n    rows: reposiciones.length > 0\n      ? reposiciones.map(r => [\n          intVal(r.id),\n          r.external_id || '-',\n          r.producto,\n          intVal(r.cantidad),\n          r.estado,\n          String(r.fecha_creacion || '').slice(0, 19).replace('T', ' ')\n        ])\n      : [['-', '-', 'Sin órdenes de reposición abiertas', intVal(0), '-', '-']]\n  },\n  {\n    name: 'Devoluciones',\n    title: `DEVOLUCIONES POR ESTADO - ${meta.fecha_reporte}`,\n    headers: ['Estado de Devolución', 'Total Solicitudes'],\n    rows: devoluciones.length > 0\n      ? devoluciones.map(d => [d.estado, intVal(d.total)])\n      : [['Sin devoluciones registradas en el periodo', intVal(0)]]\n  },\n  {\n    name: 'Errores',\n    title: `ERRORES NO RESUELTOS DEL PERIODO - ${meta.fecha_reporte}`,\n    headers: ['ID Error', 'Workflow', 'Origen', 'Detalle del Error', 'Fecha y Hora'],\n    rows: errores.length > 0\n      ? errores.map(e => [\n          intVal(e.id),\n          e.workflow_nombre,\n          e.origen,\n          String(e.detalle_error || ''),\n          String(e.fecha_error || '').slice(0, 19).replace('T', ' ')\n        ])\n      : [['-', '-', '-', 'Sin errores pendientes en el periodo', '-']]\n  }\n];\n\nfunction escXml(v) {\n  return String(v ?? '')\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;')\n    .replace(/\"/g, '&quot;')\n    .replace(/'/g, '&apos;')\n    .replace(/[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]/g, '');\n}\n\nfunction colLetter(n) {\n  let s = '';\n  n++;\n  while (n > 0) {\n    const m = (n - 1) % 26;\n    s = String.fromCharCode(65 + m) + s;\n    n = Math.floor((n - 1) / 26);\n  }\n  return s;\n}\n\nfunction buildSheetXml(sheet) {\n  const widths = sheet.headers.map((h, cIdx) => {\n    let maxLen = String(h).length;\n    for (const row of sheet.rows) {\n      const cell = row[cIdx];\n      const txt = cell && typeof cell === 'object' ? String(cell.v) : String(cell ?? '');\n      if (txt.length > maxLen) maxLen = txt.length;\n    }\n    return Math.min(Math.max(maxLen + 5, 14), 60);\n  });\n\n  const colsXml = widths\n    .map((w, i) => `<col min=\"${i + 1}\" max=\"${i + 1}\" width=\"${w}\" customWidth=\"1\"/>`)\n    .join('');\n\n  let rowsXml = '';\n  rowsXml += `<row r=\"1\" ht=\"24\" customHeight=\"1\"><c r=\"A1\" s=\"2\" t=\"inlineStr\"><is><t xml:space=\"preserve\">${escXml(sheet.title)}</t></is></c></row>`;\n\n  const headerCells = sheet.headers\n    .map((h, i) => `<c r=\"${colLetter(i)}3\" s=\"1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">${escXml(h)}</t></is></c>`)\n    .join('');\n  rowsXml += `<row r=\"3\" ht=\"20\" customHeight=\"1\">${headerCells}</row>`;\n\n  sheet.rows.forEach((row, rIdx) => {\n    const rowNum = rIdx + 4;\n    const cellsXml = row.map((cell, cIdx) => {\n      const ref = `${colLetter(cIdx)}${rowNum}`;\n      if (cell && typeof cell === 'object' && cell.t === 'int') {\n        return `<c r=\"${ref}\" s=\"3\" t=\"n\"><v>${cell.v}</v></c>`;\n      }\n      if (cell && typeof cell === 'object' && cell.t === 'dec') {\n        return `<c r=\"${ref}\" s=\"4\" t=\"n\"><v>${cell.v}</v></c>`;\n      }\n      return `<c r=\"${ref}\" s=\"0\" t=\"inlineStr\"><is><t xml:space=\"preserve\">${escXml(cell)}</t></is></c>`;\n    }).join('');\n    rowsXml += `<row r=\"${rowNum}\" ht=\"18\" customHeight=\"1\">${cellsXml}</row>`;\n  });\n\n  return `<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\n  <cols>${colsXml}</cols>\n  <sheetData>${rowsXml}</sheetData>\n</worksheet>`;\n}\n\nconst contentTypesXml = `<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n  <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n  <Default Extension=\"xml\" ContentType=\"application/xml\"/>\n  <Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>\n  <Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>\n  ${sheets.map((_, i) => `<Override PartName=\"/xl/worksheets/sheet${i + 1}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>`).join('\\n  ')}\n</Types>`;\n\nconst rootRelsXml = `<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n  <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>\n</Relationships>`;\n\nconst workbookXml = `<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\n  <sheets>\n    ${sheets.map((s, i) => `<sheet name=\"${escXml(s.name)}\" sheetId=\"${i + 1}\" r:id=\"rId${i + 1}\"/>`).join('\\n    ')}\n  </sheets>\n</workbook>`;\n\nconst workbookRelsXml = `<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n  ${sheets.map((_, i) => `<Relationship Id=\"rId${i + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet${i + 1}.xml\"/>`).join('\\n  ')}\n  <Relationship Id=\"rId${sheets.length + 1}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>\n</Relationships>`;\n\nconst stylesXml = `<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\n  <numFmts count=\"1\">\n    <numFmt numFmtId=\"164\" formatCode=\"#,##0.00\"/>\n  </numFmts>\n  <fonts count=\"3\">\n    <font><sz val=\"11\"/><name val=\"Calibri\"/></font>\n    <font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"Calibri\"/></font>\n    <font><b/><sz val=\"13\"/><color rgb=\"FF1F4E78\"/><name val=\"Calibri\"/></font>\n  </fonts>\n  <fills count=\"4\">\n    <fill><patternFill patternType=\"none\"/></fill>\n    <fill><patternFill patternType=\"gray125\"/></fill>\n    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1F4E78\"/><bgColor indexed=\"64\"/></patternFill></fill>\n    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFD9E1F2\"/><bgColor indexed=\"64\"/></patternFill></fill>\n  </fills>\n  <borders count=\"2\">\n    <border><left/><right/><top/><bottom/><diagonal/></border>\n    <border>\n      <left style=\"thin\"><color rgb=\"FFD9D9D9\"/></left>\n      <right style=\"thin\"><color rgb=\"FFD9D9D9\"/></right>\n      <top style=\"thin\"><color rgb=\"FFD9D9D9\"/></top>\n      <bottom style=\"thin\"><color rgb=\"FFD9D9D9\"/></bottom>\n      <diagonal/>\n    </border>\n  </borders>\n  <cellStyleXfs count=\"1\">\n    <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>\n  </cellStyleXfs>\n  <cellXfs count=\"5\">\n    <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyBorder=\"1\" applyAlignment=\"1\"><alignment vertical=\"center\"/></xf>\n    <xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n    <xf numFmtId=\"0\" fontId=\"2\" fillId=\"3\" borderId=\"0\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyAlignment=\"1\"><alignment vertical=\"center\"/></xf>\n    <xf numFmtId=\"1\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n    <xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n  </cellXfs>\n</styleSheet>`;\n\nconst enc = new TextEncoder();\nconst files = [\n  { name: '[Content_Types].xml', data: enc.encode(contentTypesXml) },\n  { name: '_rels/.rels', data: enc.encode(rootRelsXml) },\n  { name: 'xl/workbook.xml', data: enc.encode(workbookXml) },\n  { name: 'xl/_rels/workbook.xml.rels', data: enc.encode(workbookRelsXml) },\n  { name: 'xl/styles.xml', data: enc.encode(stylesXml) },\n  ...sheets.map((s, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: enc.encode(buildSheetXml(s)) }))\n];\n\nconst crcTable = new Uint32Array(256);\nfor (let i = 0; i < 256; i++) {\n  let c = i;\n  for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);\n  crcTable[i] = c >>> 0;\n}\nfunction crc32(buf) {\n  let crc = 0xFFFFFFFF;\n  for (let i = 0; i < buf.length; i++) crc = crcTable[(crc ^ buf[i]) & 0xFF] ^ (crc >>> 8);\n  return (crc ^ 0xFFFFFFFF) >>> 0;\n}\n\nconst localParts = [];\nconst centralParts = [];\nlet offset = 0;\n\nfor (const f of files) {\n  const nameBytes = enc.encode(f.name);\n  const crc = crc32(f.data);\n  const size = f.data.length;\n\n  const localHeader = Buffer.alloc(30 + nameBytes.length);\n  localHeader.writeUInt32LE(0x04034b50, 0);\n  localHeader.writeUInt16LE(20, 4);\n  localHeader.writeUInt16LE(0x0800, 6);\n  localHeader.writeUInt16LE(0, 8);\n  localHeader.writeUInt16LE(0, 10);\n  localHeader.writeUInt16LE(0, 12);\n  localHeader.writeUInt32LE(crc, 14);\n  localHeader.writeUInt32LE(size, 18);\n  localHeader.writeUInt32LE(size, 22);\n  localHeader.writeUInt16LE(nameBytes.length, 26);\n  localHeader.writeUInt16LE(0, 28);\n  Buffer.from(nameBytes).copy(localHeader, 30);\n\n  localParts.push(localHeader, Buffer.from(f.data));\n\n  const centralHeader = Buffer.alloc(46 + nameBytes.length);\n  centralHeader.writeUInt32LE(0x02014b50, 0);\n  centralHeader.writeUInt16LE(20, 4);\n  centralHeader.writeUInt16LE(20, 6);\n  centralHeader.writeUInt16LE(0x0800, 8);\n  centralHeader.writeUInt16LE(0, 10);\n  centralHeader.writeUInt16LE(0, 12);\n  centralHeader.writeUInt16LE(0, 14);\n  centralHeader.writeUInt32LE(crc, 16);\n  centralHeader.writeUInt32LE(size, 20);\n  centralHeader.writeUInt32LE(size, 24);\n  centralHeader.writeUInt16LE(nameBytes.length, 28);\n  centralHeader.writeUInt16LE(0, 30);\n  centralHeader.writeUInt16LE(0, 32);\n  centralHeader.writeUInt16LE(0, 34);\n  centralHeader.writeUInt16LE(0, 36);\n  centralHeader.writeUInt32LE(0, 38);\n  centralHeader.writeUInt32LE(offset, 42);\n  Buffer.from(nameBytes).copy(centralHeader, 46);\n\n  centralParts.push(centralHeader);\n  offset += localHeader.length + size;\n}\n\nconst centralDir = Buffer.concat(centralParts);\nconst eocd = Buffer.alloc(22);\neocd.writeUInt32LE(0x06054b50, 0);\neocd.writeUInt16LE(0, 4);\neocd.writeUInt16LE(0, 6);\neocd.writeUInt16LE(files.length, 8);\neocd.writeUInt16LE(files.length, 10);\neocd.writeUInt32LE(centralDir.length, 12);\neocd.writeUInt32LE(offset, 16);\neocd.writeUInt16LE(0, 20);\n\nconst xlsxBuffer = Buffer.concat([...localParts, centralDir, eocd]);\nconst bin = await this.helpers.prepareBinaryData(\n  xlsxBuffer,\n  'reporte-ejecutivo.xlsx',\n  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'\n);\n\nreturn [{\n  json: {\n    hojas_generadas: sheets.map(s => s.name)\n  },\n  binary: {\n    excel: bin\n  }\n}];"
+      },
+      "id": "a1111111-1111-4111-8111-111111111111",
+      "name": "Construir Excel Multihoja",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2140,
+        320
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Calcular Rango Fecha').first().json;\nconst ventasRow = $('Consultar Ventas e Ingresos').all().map(i => i.json).find(r => r && r.total_ventas !== undefined) || { total_ventas: 0, ingresos_totales: 0, ticket_medio: 0 };\nconst devoluciones = $('Consultar Devoluciones por Estado').all().map(i => i.json).filter(r => r && r.estado !== undefined);\nconst stockBajo = $('Consultar Stock Bajo').all().map(i => i.json).filter(r => r && r.id !== undefined);\nconst reposiciones = $('Consultar Reposiciones Abiertas').all().map(i => i.json).filter(r => r && r.id !== undefined);\nconst errores = $('Consultar Errores No Resueltos').all().map(i => i.json).filter(r => r && r.id !== undefined);\nconst topProductos = $('Consultar Top 5 Productos').all().map(i => i.json).filter(r => r && r.id !== undefined);\n\nconst item = $input.first();\nif (!item.binary?.excel) {\n  throw new Error('No se recibió el archivo binario XLSX.');\n}\n\nconst xlsxBuffer = await this.helpers.getBinaryDataBuffer(0, 'excel');\nif (!xlsxBuffer || xlsxBuffer.length < 100 || xlsxBuffer[0] !== 0x50 || xlsxBuffer[1] !== 0x4B) {\n  throw new Error('El archivo generado no tiene una cabecera válida de libro XLSX.');\n}\n\nconst cleanBinary = await this.helpers.prepareBinaryData(\n  xlsxBuffer,\n  'reporte-ejecutivo.xlsx',\n  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'\n);\n\nconst smtpActivo = String($env.SMTP_ENABLED ?? 'true').toLowerCase() === 'true';\nconst destinatario = String($env.REPORT_EMAIL ?? 'direccion@erp.local').trim();\nconst debeEnviarSmtp = smtpActivo && destinatario !== '';\n\nlet smtpEstado = 'Enviado por SMTP correctamente';\nif (!smtpActivo) {\n  smtpEstado = 'Envío SMTP omitido: SMTP desactivado en el entorno';\n} else if (!destinatario) {\n  smtpEstado = 'Envío SMTP omitido: destinatario REPORT_EMAIL no configurado';\n}\n\nreturn [{\n  json: {\n    fecha_reporte: meta.fecha_reporte,\n    modo_ejecucion: meta.modo_ejecucion,\n    bucket: meta.bucket,\n    ruta_objeto: meta.ruta_objeto,\n    ruta_minio: meta.ruta_minio,\n    tamano_bytes: xlsxBuffer.length,\n    hojas: item.json.hojas_generadas || ['Resumen'],\n    destinatario,\n    enviar_smtp: debeEnviarSmtp,\n    smtp_estado: smtpEstado,\n    resumen_kpis: {\n      total_ventas: Number(ventasRow.total_ventas || 0),\n      ingresos_totales: Number(ventasRow.ingresos_totales || 0),\n      ticket_medio: Number(ventasRow.ticket_medio || 0),\n      total_devoluciones: devoluciones.reduce((acc, d) => acc + Number(d.total || 0), 0),\n      productos_stock_bajo: stockBajo.length,\n      reposiciones_abiertas: reposiciones.length,\n      errores_no_resueltos: errores.length,\n      top_productos_count: topProductos.length\n    }\n  },\n  binary: {\n    excel: cleanBinary\n  }\n}];"
+      },
+      "id": "a1111111-1111-4111-8111-111111111112",
+      "name": "Validar XLSX",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        300
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "resource": "bucket",
+        "name": "={{ $env.MINIO_BUCKET || 'erp-documentos' }}",
+        "additionalFields": {}
+      },
+      "id": "a1111111-1111-4111-8111-111111111113",
+      "name": "Asegurar Bucket MinIO",
+      "type": "n8n-nodes-base.s3",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        160
+      ],
+      "credentials": {
+        "s3": {
+          "id": "BI9ADd6jJwzQwolI",
+          "name": "MinIO ERP"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "id": "a1111111-1111-4111-8111-111111111114",
+      "name": "Combinar XLSX y Bucket",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        2880,
+        280
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "bucketName": "={{ $('Validar XLSX').first().json.bucket }}",
+        "fileName": "={{ $('Validar XLSX').first().json.ruta_objeto }}",
+        "binaryPropertyName": "excel",
+        "additionalFields": {}
+      },
+      "id": "a1111111-1111-4111-8111-111111111115",
+      "name": "Subir XLSX a MinIO",
+      "type": "n8n-nodes-base.s3",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        280
+      ],
+      "credentials": {
+        "s3": {
+          "id": "BI9ADd6jJwzQwolI",
+          "name": "MinIO ERP"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "cond-smtp-wf05",
+              "leftValue": "={{ $('Validar XLSX').first().json.enviar_smtp }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1111111-1111-4111-8111-111111111116",
+      "name": "¿Enviar por SMTP?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3360,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $('Validar XLSX').first();\nreturn [{\n  json: item.json,\n  binary: item.binary\n}];"
+      },
+      "id": "a1111111-1111-4111-8111-111111111117",
+      "name": "Preparar Adjunto SMTP",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3600,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM || 'noreply@erp.local' }}",
+        "toEmail": "={{ $('Validar XLSX').first().json.destinatario }}",
+        "subject": "={{ 'Reporte ejecutivo diario ' + $('Validar XLSX').first().json.fecha_reporte + ' - ERP Logístico Autónomo' }}",
+        "emailFormat": "text",
+        "text": "={{ 'Buenos días,\\n\\nAdjuntamos el reporte ejecutivo diario en Excel correspondiente al ' + $('Validar XLSX').first().json.fecha_reporte + '.\\n\\nResumen rápido:\\n- Ventas válidas: ' + $('Validar XLSX').first().json.resumen_kpis.total_ventas + '\\n- Ingresos totales: ' + $('Validar XLSX').first().json.resumen_kpis.ingresos_totales.toFixed(2) + ' EUR\\n- Ticket medio: ' + $('Validar XLSX').first().json.resumen_kpis.ticket_medio.toFixed(2) + ' EUR\\n- Devoluciones: ' + $('Validar XLSX').first().json.resumen_kpis.total_devoluciones + '\\n- Productos con stock bajo: ' + $('Validar XLSX').first().json.resumen_kpis.productos_stock_bajo + '\\n- Reposiciones abiertas: ' + $('Validar XLSX').first().json.resumen_kpis.reposiciones_abiertas + '\\n- Errores no resueltos del periodo: ' + $('Validar XLSX').first().json.resumen_kpis.errores_no_resueltos + '\\n\\nUn saludo,\\nERP Logístico Autónomo' }}",
+        "options": {
+          "attachments": "excel",
+          "fileAttachments": ""
+        }
+      },
+      "id": "a1111111-1111-4111-8111-111111111118",
+      "name": "Enviar Reporte SMTP",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        3840,
+        140
+      ],
+      "credentials": {
+        "smtp": {
+          "id": "itfxvzkzM0jD1sSH",
+          "name": "SMTP account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('Validar XLSX').first().json;\nreturn [{\n  json: {\n    status: 'ok',\n    workflow: 'WF-05',\n    fecha_reporte: base.fecha_reporte,\n    modo_ejecucion: base.modo_ejecucion,\n    ruta_objeto: base.ruta_objeto,\n    ruta_minio: base.ruta_minio,\n    tamano_bytes: base.tamano_bytes,\n    hojas: base.hojas,\n    destinatario: base.destinatario,\n    smtp_estado: base.smtp_estado,\n    kpis: base.resumen_kpis\n  }\n}];"
+      },
+      "id": "a1111111-1111-4111-8111-111111111119",
+      "name": "Resumen Ejecución OK",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4100,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Calcular Rango Fecha').first()?.json ?? {};\nconst err = $input.first()?.json ?? {};\nreturn [{\n  json: {\n    origen: 'consulta_postgresql',\n    detalle_error: `Error en consulta PostgreSQL de WF-05: ${err.error?.message || err.message || 'Fallo al consultar datos del reporte'}`,\n    payload_error: { fecha_reporte: meta.fecha_reporte || null }\n  }\n}];"
+      },
+      "id": "a1111111-1111-4111-8111-111111111120",
+      "name": "Formatear Error Consulta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1900,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const meta = $('Calcular Rango Fecha').first()?.json ?? {};\nconst err = $input.first()?.json ?? {};\nreturn [{\n  json: {\n    origen: 'generacion_excel',\n    detalle_error: `Error generando o validando XLSX en WF-05: ${err.error?.message || err.message || 'Error al construir archivo Excel'}`,\n    payload_error: { fecha_reporte: meta.fecha_reporte || null, ruta_objeto: meta.ruta_objeto || null }\n  }\n}];"
+      },
+      "id": "a1111111-1111-4111-8111-111111111121",
+      "name": "Formatear Error Excel",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('Validar XLSX').first()?.json ?? {};\nconst err = $input.first()?.json ?? {};\nreturn [{\n  json: {\n    origen: 'minio',\n    detalle_error: `Fallo subiendo reporte Excel a MinIO: ${err.error?.message || err.message || 'MinIO no disponible'}`,\n    payload_error: { fecha_reporte: base.fecha_reporte || null, bucket: base.bucket || null, ruta_objeto: base.ruta_objeto || null }\n  }\n}];"
+      },
+      "id": "a1111111-1111-4111-8111-111111111122",
+      "name": "Formatear Error MinIO",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3360,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $('Validar XLSX').first()?.json ?? {};\nconst err = $input.first()?.json ?? {};\nreturn [{\n  json: {\n    origen: 'smtp',\n    detalle_error: `Fallo enviando reporte Excel por SMTP: ${err.error?.message || err.message || 'Error en servidor SMTP'}`,\n    payload_error: { fecha_reporte: base.fecha_reporte || null, destinatario: base.destinatario || null, ruta_minio: base.ruta_minio || null }\n  }\n}];"
+      },
+      "id": "a1111111-1111-4111-8111-111111111123",
+      "name": "Formatear Error SMTP",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4100,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO log_errores (workflow_nombre, origen, detalle_error, payload_json)\nVALUES (\n  'WF-05',\n  '{{ String($json.origen || \"desconocido\").replace(/'/g, \"''\") }}',\n  '{{ String($json.detalle_error || \"Error no especificado\").replace(/'/g, \"''\") }}',\n  '{{ JSON.stringify($json.payload_error || {}).replace(/'/g, \"''\") }}'::jsonb\n)\nRETURNING id, workflow_nombre, origen, detalle_error, fecha_error;",
+        "options": {}
+      },
+      "id": "a1111111-1111-4111-8111-111111111124",
+      "name": "Registrar Error en log_errores",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4420,
+        620
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "AoctsRz2YZZET0Vs",
+          "name": "Postgres ERP"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Programación Diaria 06:00": {
+      "main": [
+        [
+          {
+            "node": "Calcular Rango Fecha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ejecución Manual": {
+      "main": [
+        [
+          {
+            "node": "Calcular Rango Fecha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calcular Rango Fecha": {
+      "main": [
+        [
+          {
+            "node": "Consultar Ventas e Ingresos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consultar Ventas e Ingresos": {
+      "main": [
+        [
+          {
+            "node": "Consultar Devoluciones por Estado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Formatear Error Consulta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consultar Devoluciones por Estado": {
+      "main": [
+        [
+          {
+            "node": "Consultar Stock Bajo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Formatear Error Consulta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consultar Stock Bajo": {
+      "main": [
+        [
+          {
+            "node": "Consultar Reposiciones Abiertas",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Formatear Error Consulta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consultar Reposiciones Abiertas": {
+      "main": [
+        [
+          {
+            "node": "Consultar Errores No Resueltos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Formatear Error Consulta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consultar Errores No Resueltos": {
+      "main": [
+        [
+          {
+            "node": "Consultar Top 5 Productos",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Formatear Error Consulta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consultar Top 5 Productos": {
+      "main": [
+        [
+          {
+            "node": "Construir Excel Multihoja",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Formatear Error Consulta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Construir Excel Multihoja": {
+      "main": [
+        [
+          {
+            "node": "Validar XLSX",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Formatear Error Excel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar XLSX": {
+      "main": [
+        [
+          {
+            "node": "Asegurar Bucket MinIO",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Combinar XLSX y Bucket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Formatear Error Excel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Asegurar Bucket MinIO": {
+      "main": [
+        [
+          {
+            "node": "Combinar XLSX y Bucket",
+            "type": "main",
+            "index": 1
+          }
+        ],
+        [
+          {
+            "node": "Combinar XLSX y Bucket",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Combinar XLSX y Bucket": {
+      "main": [
+        [
+          {
+            "node": "Subir XLSX a MinIO",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Subir XLSX a MinIO": {
+      "main": [
+        [
+          {
+            "node": "¿Enviar por SMTP?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Formatear Error MinIO",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Enviar por SMTP?": {
+      "main": [
+        [
+          {
+            "node": "Preparar Adjunto SMTP",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resumen Ejecución OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Adjunto SMTP": {
+      "main": [
+        [
+          {
+            "node": "Enviar Reporte SMTP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar Reporte SMTP": {
+      "main": [
+        [
+          {
+            "node": "Resumen Ejecución OK",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Formatear Error SMTP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Error Consulta": {
+      "main": [
+        [
+          {
+            "node": "Registrar Error en log_errores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Error Excel": {
+      "main": [
+        [
+          {
+            "node": "Registrar Error en log_errores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Error MinIO": {
+      "main": [
+        [
+          {
+            "node": "Registrar Error en log_errores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Error SMTP": {
+      "main": [
+        [
+          {
+            "node": "Registrar Error en log_errores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "Europe/Madrid"
+  },
+  "tags": []
+}
