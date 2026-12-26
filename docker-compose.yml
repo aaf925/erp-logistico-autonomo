@@ -106,11 +106,13 @@ services:
       IMAP_USER: ${IMAP_USER:-}
       IMAP_PASSWORD: ${IMAP_PASSWORD:-}
       IMAP_MAILBOX: ${IMAP_MAILBOX:-INBOX}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_ENABLED: ${SMTP_ENABLED:-true}
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_FROM: ${SMTP_FROM:-noreply@erp.local}
+      REPORT_EMAIL: ${REPORT_EMAIL:-direccion@erp.local}
       CATALOGO_API_URL: ${CATALOGO_API_URL:-http://api:8000/catalogo}
     ports:
       - "127.0.0.1:${N8N_PORT:-5678}:${N8N_PORT:-5678}"
@@ -218,17 +220,28 @@ services:
 
   minio:
     profiles: ["docs"]
-    image: minio/minio:latest
+    image: bitnamilegacy/minio:latest
+    command: minio server /bitnami/minio/data --console-address ":9001"
     restart: unless-stopped
-    command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-erp_minio}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Define MINIO_ROOT_PASSWORD en .env}
+      MINIO_DEFAULT_BUCKETS: "erp-documentos"
     ports:
       - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
       - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
-      - minio_data:/data
+      - minio_data:/bitnami/minio/data
+    networks:
+      - erp_net
+
+  mailpit:
+    profiles: ["docs"]
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MAILPIT_WEB_PORT:-8025}:8025"
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
     networks:
       - erp_net
 
