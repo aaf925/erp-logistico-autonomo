@@ -1,0 +1,204 @@
+{
+  "name": "WF-11 - Correos de proveedores por IMAP",
+  "nodes": [
+    {
+      "parameters": {
+        "mailbox": "={{ $env.IMAP_MAILBOX || 'INBOX' }}",
+        "postProcessAction": "nothing",
+        "options": {}
+      },
+      "id": "wf11-imap-trigger",
+      "name": "Email Trigger (IMAP)",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2,
+      "position": [
+        180,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst mail = item.json || {};\n\nconst rawFrom = String(mail.from?.text || mail.from?.value?.[0]?.address || mail.from || '').trim();\nconst emailMatch = rawFrom.match(/[a-zA-Z0-9._%+-]+@([a-zA-Z0-9.-]+\\.[a-zA-Z]{2,})/);\nconst fromEmail = emailMatch ? emailMatch[0].toLowerCase() : rawFrom.toLowerCase();\nconst domain = emailMatch ? emailMatch[1].toLowerCase() : '';\n\n// Lista de dominios de proveedores autorizados\nconst allowedDomains = ['ejemplo.com', 'proveedor.com', 'gmail.com', 'uco.es'];\nif (!domain || !allowedDomains.includes(domain)) {\n  // Remitente no autorizado: ignorar silenciosamente\n  return [];\n}\n\nconst subject = String(mail.subject || '(Sin asunto)');\nconst bodyText = String(mail.text || mail.textPlain || '');\nconst textToClassify = `${subject} ${bodyText}`\n  .toLowerCase()\n  .normalize('NFD')\n  .replace(/[\\u0300-\\u036f]/g, '');\n\nlet clasificacion = 'otro';\nif (/pedido|orden de compra|reposicion/.test(textToClassify)) {\n  clasificacion = 'pedido';\n} else if (/factura|invoice/.test(textToClassify)) {\n  clasificacion = 'factura';\n} else if (/albaran|entrega/.test(textToClassify)) {\n  clasificacion = 'albaran';\n} else if (/incidencia|retraso|error|devolucion/.test(textToClassify)) {\n  clasificacion = 'incidencia';\n}\n\nconst rawAttachments = Array.isArray(mail.attachments) ? mail.attachments : [];\nconst attachments = rawAttachments.map(att => ({\n  filename: att.filename || 'adjunto',\n  mime_type: att.contentType || att.mimeType || 'application/octet-stream',\n  size: Number(att.size || 0)\n}));\n\nconst messageId = String(mail.messageId || mail.headers?.['message-id'] || `${fromEmail}-${mail.date || Date.now()}`).trim();\nconst receivedAt = mail.date ? new Date(mail.date).toISOString() : new Date().toISOString();\nconst eventId = `wf11-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;\n\nconst evento = {\n  event_id: eventId,\n  event_type: 'proveedor.correo_recibido',\n  workflow: 'WF-11',\n  from: fromEmail,\n  subject,\n  received_at: receivedAt,\n  clasificacion,\n  attachments_count: attachments.length,\n  attachments\n};\n\nreturn [{\n  json: {\n    message_id: messageId,\n    evento\n  }\n}];"
+      },
+      "id": "wf11-code-clasificar",
+      "name": "Code - Filtrar, clasificar y normalizar",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "CREATE TABLE IF NOT EXISTS correos_procesados (\n  message_id TEXT PRIMARY KEY,\n  fecha_procesado TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\nSELECT EXISTS (\n  SELECT 1 FROM correos_procesados\n  WHERE message_id = '{{ $json.message_id.replace(/\\x27/g, \"\\x27\\x27\") }}'\n) AS ya_procesado;"
+      },
+      "id": "wf11-pg-check-id",
+      "name": "Postgres - Comprobar Message-ID",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        700,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-no-procesado",
+              "leftValue": "={{ $json.ya_procesado }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "wf11-if-nuevo",
+      "name": "IF - No procesado?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        940,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "queue": "={{ $env.RABBITMQ_QUEUE || 'erp.eventos' }}",
+        "sendInputData": false,
+        "message": "={{ JSON.stringify($('Code - Filtrar, clasificar y normalizar').first().json.evento) }}",
+        "options": {}
+      },
+      "id": "wf11-rabbitmq-pub",
+      "name": "RabbitMQ - Publicar en erp.eventos",
+      "type": "n8n-nodes-base.rabbitmq",
+      "typeVersion": 1.1,
+      "position": [
+        1200,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO correos_procesados (message_id)\nVALUES ('{{ $('Code - Filtrar, clasificar y normalizar').first().json.message_id.replace(/\\x27/g, \"\\x27\\x27\") }}')\nON CONFLICT (message_id) DO NOTHING;"
+      },
+      "id": "wf11-pg-mark-id",
+      "name": "Postgres - Marcar Message-ID procesado",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1460,
+        220
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "wf11-error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        180,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO log_errores (workflow_nombre, origen, detalle_error, payload_json)\nVALUES (\n  'WF-11',\n  '{{ $json.execution?.lastNodeExecuted ?? \"WF-11\" }}',\n  '{{ String($json.execution?.error?.message ?? \"Error desconocido\").replace(/\\x27/g, \"\\x27\\x27\") }}',\n  '{{ JSON.stringify({ executionId: $json.execution?.id || null, node: $json.execution?.lastNodeExecuted || null }).replace(/\\x27/g, \"\\x27\\x27\") }}'::jsonb\n);"
+      },
+      "id": "wf11-pg-log-error",
+      "name": "Postgres - Log error WF-11",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        440,
+        580
+      ]
+    }
+  ],
+  "connections": {
+    "Email Trigger (IMAP)": {
+      "main": [
+        [
+          {
+            "node": "Code - Filtrar, clasificar y normalizar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Filtrar, clasificar y normalizar": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Comprobar Message-ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres - Comprobar Message-ID": {
+      "main": [
+        [
+          {
+            "node": "IF - No procesado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - No procesado?": {
+      "main": [
+        [
+          {
+            "node": "RabbitMQ - Publicar en erp.eventos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RabbitMQ - Publicar en erp.eventos": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Marcar Message-ID procesado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Postgres - Log error WF-11",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
