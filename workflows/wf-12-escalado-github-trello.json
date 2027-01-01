@@ -1,0 +1,820 @@
+{
+  "name": "WF-12 - Escalado a GitHub/Trello y Compare Datasets",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "912cdfa5-b653-42fd-9647-1a3aa5aeefe6",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 15
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        192
+      ],
+      "id": "31535c4e-126b-409c-9741-b6abacd43f3a",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "3fc19e8e-ca27-4296-8bf8-ced56eb4faa3",
+              "name": "destino",
+              "value": "github",
+              "type": "string"
+            },
+            {
+              "id": "704eb566-2dab-4a40-9dce-2e878f84bca9",
+              "name": "limite_lote",
+              "value": 10,
+              "type": "number"
+            },
+            {
+              "id": "f0e160bc-5f8c-4872-aab0-d7711c06484a",
+              "name": "filtro_workflow",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "140ce209-4677-4470-905c-1760f1b36d0f",
+              "name": "filtro_origen",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "40cb655a-6f71-45ea-a3df-651a039c6b65",
+              "name": "github_owner",
+              "value": "={{ $env.GITHUB_OWNER || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "5aa1aa19-9b17-4ff5-8b65-999fbe842c18",
+              "name": "github_repo",
+              "value": "={{ $env.GITHUB_REPO || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "7be3a901-830a-456b-9710-46facb89807c",
+              "name": "trello_list_id",
+              "value": "={{ $env.TRELLO_LIST_ID || '' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        240,
+        96
+      ],
+      "id": "c352f561-c676-427d-81ae-4c112bc234b1",
+      "name": "Configuración WF-12"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, workflow_nombre, origen, detalle_error, payload_json, fecha_error, resuelto\nFROM public.log_errores\nWHERE resuelto = false\n  AND workflow_nombre <> 'WF-12'\n  AND ('{{ ($json.filtro_workflow || \"\").replace(/'/g, \"''\") }}' = '' OR workflow_nombre = '{{ ($json.filtro_workflow || \"\").replace(/'/g, \"''\") }}')\n  AND ('{{ ($json.filtro_origen || \"\").replace(/'/g, \"''\") }}' = '' OR origen ILIKE '%' || '{{ ($json.filtro_origen || \"\").replace(/'/g, \"''\") }}' || '%')\nORDER BY fecha_error DESC\nLIMIT {{ Number($json.limite_lote) || 10 }};",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        464,
+        96
+      ],
+      "id": "179bf713-1d1c-4ede-bcb2-64498442612d",
+      "name": "Leer errores no resueltos",
+      "credentials": {
+        "postgres": {
+          "id": "gO3NKQgKERWfJunK",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const row = $input.item.json;\n\nconst cleanText = (val) =>\n  String(val ?? '')\n    .replace(/\\r?\\n|\\t/g, ' ')\n    .replace(/\\s+/g, ' ')\n    .trim();\n\nconst normalizeForHash = (val) =>\n  cleanText(val)\n    .toLowerCase()\n    .normalize('NFD')\n    .replace(/[\\u0300-\\u036f]/g, '')\n    .replace(/event_id:\\s*[^|\\s]+/gi, 'event_id:<id>')\n    .replace(/x-retry-count:\\s*\\d+/gi, 'x-retry-count:<n>')\n    .replace(/\\d{4}-\\d{2}-\\d{2}t\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?z?/gi, '<ts>')\n    .replace(/\\s+/g, ' ')\n    .trim();\n\nconst SENSITIVE_KEY_RE = /(pass|password|pwd|secret|token|api[_-]?key|auth|authorization|cookie|credit|card|cvv|dni|nif|iban|private[_-]?key)/i;\n\nconst sanitizeValue = (val, depth = 0) => {\n  if (val === null || val === undefined) return null;\n  if (depth > 6) return '[TRUNCATED]';\n  if (typeof val === 'string') {\n    return val\n      .replace(/(Bearer\\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')\n      .replace(/(github_pat_|ghp_|gho_|ghu_|ghs_)[A-Za-z0-9_]+/g, '[REDACTED_TOKEN]')\n      .replace(/((?:password|token|secret|api_key)\\s*[:=]\\s*[\"']?)[^\"',\\s}]+/gi, '$1[REDACTED]');\n  }\n  if (Array.isArray(val)) {\n    return val.slice(0, 50).map((item) => sanitizeValue(item, depth + 1));\n  }\n  if (typeof val === 'object') {\n    const out = {};\n    for (const [k, v] of Object.entries(val)) {\n      if (SENSITIVE_KEY_RE.test(k)) {\n        out[k] = '[REDACTED]';\n      } else {\n        out[k] = sanitizeValue(v, depth + 1);\n      }\n    }\n    return out;\n  }\n  return val;\n};\n\nlet parsedPayload = row.payload_json;\nif (typeof parsedPayload === 'string' && parsedPayload.trim() !== '') {\n  try {\n    parsedPayload = JSON.parse(parsedPayload);\n  } catch {\n    // Se mantiene como texto si no es JSON válido\n  }\n}\n\nconst isEmptyPayload =\n  parsedPayload === null ||\n  parsedPayload === undefined ||\n  parsedPayload === '' ||\n  (typeof parsedPayload === 'object' && !Array.isArray(parsedPayload) && Object.keys(parsedPayload).length === 0);\n\nconst payloadSaneadoObj = isEmptyPayload ? null : sanitizeValue(parsedPayload);\nlet payloadSaneadoTexto = isEmptyPayload\n  ? '(sin payload)'\n  : typeof payloadSaneadoObj === 'string'\n    ? payloadSaneadoObj\n    : JSON.stringify(payloadSaneadoObj, null, 2);\n\nif (payloadSaneadoTexto.length > 1500) {\n  payloadSaneadoTexto = payloadSaneadoTexto.slice(0, 1500) + '\\n... [truncado]';\n}\n\nconst workflowNombre = cleanText(row.workflow_nombre) || 'desconocido';\nconst origen = cleanText(row.origen) || 'desconocido';\nconst detalleError = cleanText(row.detalle_error) || 'Sin detalle de error';\n\nconst workflowNorm = normalizeForHash(workflowNombre);\nconst origenNorm = normalizeForHash(origen);\nconst detalleNorm = normalizeForHash(detalleError);\n\nreturn {\n  json: {\n    log_id: Number(row.id),\n    workflow_nombre: workflowNombre,\n    origen,\n    detalle_error: detalleError,\n    fecha_error: row.fecha_error || new Date().toISOString(),\n    resuelto: Boolean(row.resuelto),\n    workflow_norm: workflowNorm,\n    origen_norm: origenNorm,\n    detalle_norm: detalleNorm,\n    fingerprint_input: `${workflowNorm}|${origenNorm}|${detalleNorm}`,\n    payload_saneado: payloadSaneadoTexto,\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        688,
+        96
+      ],
+      "id": "a3419c80-1887-4f0a-861b-55ef34541576",
+      "name": "Normalizar y sanear errores"
+    },
+    {
+      "parameters": {
+        "value": "={{ $json.fingerprint_input }}",
+        "dataPropertyName": "fingerprint_sha256"
+      },
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        912,
+        96
+      ],
+      "id": "88c7afe4-b276-4f84-9a32-4a1fe5ac454a",
+      "name": "Calcular SHA-256"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst agrupados = new Map();\n\nfor (const item of items) {\n  const data = item.json;\n  const fullHash = String(data.fingerprint_sha256 || '').toLowerCase();\n  const fp = fullHash.slice(0, 12);\n\n  if (!fp) continue;\n\n  if (!agrupados.has(fp)) {\n    const resumenLimpio = String(data.detalle_error || 'Error sin detalle')\n      .replace(/[\\r\\n\\t]+/g, ' ')\n      .replace(/\\s+/g, ' ')\n      .trim()\n      .slice(0, 80);\n\n    const titulo = `[Escalado][${fp}] ${data.workflow_nombre}: ${resumenLimpio}`;\n\n    agrupados.set(fp, {\n      ...data,\n      fingerprint: fp,\n      fingerprint_sha256: fullHash,\n      titulo,\n      log_ids_relacionados: [data.log_id],\n      duplicados_en_lote: 0,\n    });\n  } else {\n    const existente = agrupados.get(fp);\n    existente.log_ids_relacionados.push(data.log_id);\n    existente.duplicados_en_lote += 1;\n  }\n}\n\nreturn Array.from(agrupados.values()).map((entry) => {\n  const descripcion = [\n    `## Incidencia escalada automáticamente por WF-12`,\n    ``,\n    `- **Log ID principal:** \\`${entry.log_id}\\``,\n    `- **Log IDs agrupados en este lote:** \\`${entry.log_ids_relacionados.join(', ')}\\``,\n    `- **Workflow:** \\`${entry.workflow_nombre}\\``,\n    `- **Origen:** \\`${entry.origen}\\``,\n    `- **Fecha del error:** \\`${entry.fecha_error}\\``,\n    `- **Fingerprint (SHA-256):** \\`${entry.fingerprint}\\` (\\`${entry.fingerprint_sha256}\\`)`,\n    ``,\n    `### Detalle del error`,\n    `\\`\\`\\``,\n    entry.detalle_error,\n    `\\`\\`\\``,\n    ``,\n    `### Payload saneado`,\n    `\\`\\`\\`json`,\n    entry.payload_saneado,\n    `\\`\\`\\``,\n  ].join('\\n');\n\n  return {\n    json: {\n      ...entry,\n      descripcion,\n    },\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1136,
+        96
+      ],
+      "id": "26750792-f14c-4eea-9985-80567aefd63f",
+      "name": "Formatear y deduplicar lote"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.destino }}",
+                    "rightValue": "github",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "18d07522-b2a2-4dea-bcb4-ed6eeb5c51ae"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "github"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "195597cd-0d85-4c88-a31f-9c2962a83086",
+                    "leftValue": "={{ $json.destino }}",
+                    "rightValue": "trello",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "trello"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        448,
+        416
+      ],
+      "id": "ba8a333a-317f-4b18-928c-94026600979f",
+      "name": "Elegir destino consulta"
+    },
+    {
+      "parameters": {
+        "resource": "repository",
+        "owner": {
+          "__rl": true,
+          "value": "={{ $json.github_owner }}",
+          "mode": "name"
+        },
+        "repository": {
+          "__rl": true,
+          "value": "={{ $json.github_repo }}",
+          "mode": "name"
+        },
+        "limit": 100,
+        "getRepositoryIssuesFilters": {
+          "state": "open"
+        }
+      },
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1.1,
+      "position": [
+        688,
+        256
+      ],
+      "id": "3409fc51-daab-42ca-90f3-8bbf3d8491df",
+      "name": "Listar issues abiertas GitHub",
+      "webhookId": "806ac1ad-9c70-4080-936f-f3314cb694d4",
+      "alwaysOutputData": true,
+      "credentials": {
+        "githubApi": {
+          "id": "48tfs78apotGm1iu",
+          "name": "GitHub WF-12"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "url": "=[https://api.trello.com/1/lists/](https://api.trello.com/1/lists/){{ $json.trello_list_id || 'sin-lista' }}/cards",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "trelloApi",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        672,
+        512
+      ],
+      "id": "e4694769-0a55-4345-9a1a-825c583e9452",
+      "name": "Listar tarjetas abiertas Trello",
+      "alwaysOutputData": true,
+      "credentials": {
+        "trelloApi": {
+          "id": "k0DgHdOuH6Zv5RRC",
+          "name": "Trello WF-12"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst existentes = [];\nconst vistos = new Set();\n\nfor (const item of items) {\n  const data = item.json || {};\n  // Ignorar Pull Requests si GitHub los incluye en /issues\n  if (data.pull_request) continue;\n\n  const titulo = String(data.title || data.name || '').trim();\n  if (!titulo) continue;\n\n  const match = titulo.match(/\\[Escalado\\]\\[([a-f0-9]{8,64})\\]/i);\n  if (!match) continue;\n\n  const fp = match[1].toLowerCase();\n  if (vistos.has(fp)) continue;\n  vistos.add(fp);\n\n  existentes.push({\n    json: {\n      fingerprint: fp,\n      titulo_existente: titulo,\n      id_externo: data.number || data.id || null,\n      url_existente: data.html_url || data.shortUrl || data.url || null,\n    },\n  });\n}\n\n// Centinela para que Compare Datasets siempre ejecute aunque haya 0 incidencias abiertas\nif (existentes.length === 0) {\n  return [\n    {\n      json: {\n        fingerprint: '__sin_incidencias_abiertas__',\n        titulo_existente: null,\n        id_externo: null,\n        url_existente: null,\n      },\n    },\n  ];\n}\n\nreturn existentes;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1136,
+        304
+      ],
+      "id": "aebdb0a0-f3f8-4207-82ce-9adb0a583d69",
+      "name": "Extraer fingerprints existentes"
+    },
+    {
+      "parameters": {
+        "mergeByFields": {
+          "values": [
+            {
+              "field1": "fingerprint",
+              "field2": "fingerprint"
+            }
+          ]
+        },
+        "resolve": "preferInput1",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.compareDatasets",
+      "typeVersion": 2.3,
+      "position": [
+        1424,
+        160
+      ],
+      "id": "befcbe7c-63ca-40ba-b999-43e3e73a1a9d",
+      "name": "Comparar errores vs incidencias"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Configuración WF-12').first().json.destino }}",
+                    "rightValue": "github",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "26ef9641-e1db-4813-bc22-fd1e0f485edb"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "github"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "85214327-0042-4a83-8aae-3476ed6fe09e",
+                    "leftValue": "={{ $('Configuración WF-12').first().json.destino }}",
+                    "rightValue": "trello",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "trello"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        1664,
+        -48
+      ],
+      "id": "af99ba7d-a91d-4d96-8c3a-e4cc58428fb2",
+      "name": "Elegir destino creación"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "[https://api.trello.com/1/cards](https://api.trello.com/1/cards)",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "trelloApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "idList",
+              "value": "={{ $('Configuración WF-12').first().json.trello_list_id || 'sin-lista' }}"
+            },
+            {
+              "name": "name",
+              "value": "={{ $json.titulo }}"
+            },
+            {
+              "name": "desc",
+              "value": "={{ $json.descripcion }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1888,
+        48
+      ],
+      "id": "6942bf47-bbf7-40ce-a0a0-366f9d9d720a",
+      "name": "Crear tarjeta Trello",
+      "credentials": {
+        "trelloApi": {
+          "id": "k0DgHdOuH6Zv5RRC",
+          "name": "Trello WF-12"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const errData = $input.item.json || {};\nconst cfg = $('Configuración WF-12').first()?.json || {};\n\nconst sanitize = (text) =>\n  String(text || '')\n    .replace(/(github_pat_|ghp_|gho_|ghu_|ghs_)[A-Za-z0-9_]+/g, '[REDACTED_TOKEN]')\n    .replace(/(token|key)=[^&\\s]+/gi, '$1=[REDACTED]')\n    .replace(/(Bearer\\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]');\n\nconst rawMsg =\n  errData.error?.message ||\n  (typeof errData.error === 'string' ? errData.error : '') ||\n  errData.message ||\n  errData.description ||\n  'Error desconocido al conectar con la API externa';\n\nconst statusCode =\n  errData.error?.httpCode ||\n  errData.statusCode ||\n  errData.httpCode ||\n  null;\n\nconst destino = cfg.destino || 'desconocido';\nconst etapa = errData.fingerprint ? 'creacion_incidencia' : 'consulta_incidencias';\nconst detalleLimpio = sanitize(\n  `[${destino}/${etapa}]${statusCode ? ` HTTP ${statusCode}:` : ''} ${rawMsg}`\n).slice(0, 500);\n\nconst payloadObj = {\n  destino,\n  etapa,\n  status_code: statusCode,\n  log_id_origen: errData.log_id || null,\n  fingerprint: errData.fingerprint || null,\n  error: sanitize(rawMsg),\n};\n\nreturn {\n  json: {\n    origen: `${destino}_api (${etapa})`,\n    detalle_error: detalleLimpio,\n    payload_json_str: JSON.stringify(payloadObj),\n  },\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2048,
+        432
+      ],
+      "id": "a776bc59-e8ff-4af3-9ea4-4c7b56375af9",
+      "name": "Preparar fallo API WF-12"
+    },
+    {
+      "parameters": {
+        "owner": {
+          "__rl": true,
+          "value": "={{ $('Configuración WF-12').first().json.github_owner }}",
+          "mode": "name"
+        },
+        "repository": {
+          "__rl": true,
+          "value": "={{ $('Configuración WF-12').first().json.github_repo }}",
+          "mode": "name"
+        },
+        "title": "={{ $json.titulo }}",
+        "body": "={{ $json.descripcion }}",
+        "labels": [],
+        "assignees": []
+      },
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1.1,
+      "position": [
+        1888,
+        -128
+      ],
+      "id": "a73b8731-f2bb-407f-be90-ec9348d0c264",
+      "name": "Crear issue GitHub",
+      "webhookId": "2082425f-f740-4153-b602-d4ea2b16fe3d",
+      "credentials": {
+        "githubApi": {
+          "id": "48tfs78apotGm1iu",
+          "name": "GitHub WF-12"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.log_errores (workflow_nombre, origen, detalle_error, payload_json, resuelto)\nVALUES (\n  'WF-12',\n  '{{ ($json.origen || \"api_externa\").replace(/'/g, \"''\") }}',\n  '{{ ($json.detalle_error || \"Error en API externa\").replace(/'/g, \"''\") }}',\n  '{{ ($json.payload_json_str || \"{}\").replace(/'/g, \"''\") }}'::jsonb,\n  false\n)\nRETURNING id, workflow_nombre, origen, detalle_error, fecha_error;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        2400,
+        416
+      ],
+      "id": "f4ce35d7-c99b-4069-ad1f-15485f01bfcb",
+      "name": "Registrar fallo WF-12",
+      "credentials": {
+        "postgres": {
+          "id": "gO3NKQgKERWfJunK",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const safeAll = (nodeName, outputIndex = 0) => {\n  try {\n    return $(nodeName).all(outputIndex) || [];\n  } catch {\n    return [];\n  }\n};\n\nconst cfg = safeAll('Configuración WF-12', 0)[0]?.json || {};\nconst leidos = safeAll('Leer errores no resueltos', 0);\nconst unicos = safeAll('Formatear y deduplicar lote', 0);\n\nconst creadosGitHub = safeAll('Crear issue GitHub', 0).filter(\n  (i) => !i.json?.error && (i.json?.number || i.json?.id || i.json?.html_url)\n);\nconst creadosTrello = safeAll('Crear tarjeta Trello', 0).filter(\n  (i) => !i.json?.error && (i.json?.id || i.json?.shortUrl)\n);\nconst creadosLista = [...creadosGitHub, ...creadosTrello];\n\nconst yaEscalados = [\n  ...safeAll('Comparar errores vs incidencias', 1),\n  ...safeAll('Comparar errores vs incidencias', 2),\n];\n\nconst duplicadosEnLote = unicos.reduce(\n  (acc, item) => acc + (Number(item.json?.duplicados_en_lote) || 0),\n  0\n);\n\nconst fallidos = safeAll('Preparar fallo API WF-12', 0);\n\nreturn [\n  {\n    json: {\n      workflow: 'WF-12',\n      destino: cfg.destino || 'desconocido',\n      fecha_ejecucion: new Date().toISOString(),\n      total_leidos_bd: leidos.length,\n      errores_unicos_lote: unicos.length,\n      creados: creadosLista.length,\n      omitidos: yaEscalados.length + duplicadosEnLote,\n      omitidos_ya_escalados: yaEscalados.length,\n      omitidos_duplicados_lote: duplicadosEnLote,\n      fallidos: fallidos.length,\n      incidencias_creadas: creadosLista.map((i) => ({\n        id_externo: i.json.number || i.json.id || null,\n        titulo: i.json.title || i.json.name || null,\n        url: i.json.html_url || i.json.shortUrl || i.json.url || null,\n      })),\n      errores_registrados_wf12: fallidos.map((f) => ({\n        origen: f.json.origen,\n        detalle_error: f.json.detalle_error,\n      })),\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2688,
+        208
+      ],
+      "id": "27f6cbf9-941d-45e2-a571-632700757389",
+      "name": "Resumen de ejecución"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.log_errores (workflow_nombre, origen, detalle_error, payload_json, resuelto)\nVALUES (\n  'WF-12',\n  'error_interno ({{ ($json.execution?.lastNodeExecuted || \"desconocido\").replace(/'/g, \"''\") }})',\n  '{{ ($json.execution?.error?.message || \"Error interno en WF-12\").replace(/'/g, \"''\") }}',\n  '{{ JSON.stringify({ execution_id: $json.execution?.id || null, node: $json.execution?.lastNodeExecuted || null, error: $json.execution?.error?.message || null }).replace(/'/g, \"''\") }}'::jsonb,\n  false\n);",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.7,
+      "position": [
+        224,
+        688
+      ],
+      "id": "f9a2048f-1677-4555-b04a-9d16fb5ced7d",
+      "name": "Registrar error interno WF-12",
+      "credentials": {
+        "postgres": {
+          "id": "gO3NKQgKERWfJunK",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        688
+      ],
+      "id": "fba8e2ce-479d-4b61-af19-2a486fec1682",
+      "name": "Error Trigger"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Configuración WF-12",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Configuración WF-12",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configuración WF-12": {
+      "main": [
+        [
+          {
+            "node": "Leer errores no resueltos",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Elegir destino consulta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer errores no resueltos": {
+      "main": [
+        [
+          {
+            "node": "Normalizar y sanear errores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar y sanear errores": {
+      "main": [
+        [
+          {
+            "node": "Calcular SHA-256",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calcular SHA-256": {
+      "main": [
+        [
+          {
+            "node": "Formatear y deduplicar lote",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear y deduplicar lote": {
+      "main": [
+        [
+          {
+            "node": "Comparar errores vs incidencias",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Elegir destino consulta": {
+      "main": [
+        [
+          {
+            "node": "Listar issues abiertas GitHub",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Listar tarjetas abiertas Trello",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Listar issues abiertas GitHub": {
+      "main": [
+        [
+          {
+            "node": "Extraer fingerprints existentes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar fallo API WF-12",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Listar tarjetas abiertas Trello": {
+      "main": [
+        [
+          {
+            "node": "Extraer fingerprints existentes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar fallo API WF-12",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraer fingerprints existentes": {
+      "main": [
+        [
+          {
+            "node": "Comparar errores vs incidencias",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Comparar errores vs incidencias": {
+      "main": [
+        [
+          {
+            "node": "Elegir destino creación",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resumen de ejecución",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Resumen de ejecución",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Elegir destino creación": {
+      "main": [
+        [
+          {
+            "node": "Crear issue GitHub",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Crear tarjeta Trello",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Crear tarjeta Trello": {
+      "main": [
+        [
+          {
+            "node": "Resumen de ejecución",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar fallo API WF-12",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Crear issue GitHub": {
+      "main": [
+        [
+          {
+            "node": "Resumen de ejecución",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar fallo API WF-12",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar fallo API WF-12": {
+      "main": [
+        [
+          {
+            "node": "Registrar fallo WF-12",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registrar fallo WF-12": {
+      "main": [
+        [
+          {
+            "node": "Resumen de ejecución",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Registrar error interno WF-12",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "p4IN35fxn9pPWLCE",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "f0c5bc8d-824a-4aa4-8f55-a48bd1bb4596",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "13e4ce7b480c3a82a77be79d6c7a1e447fdba510603fedf1f95656bf42d8c756"
+  },
+  "nodeGroups": [],
+  "id": "p4IN35fxn9pPWLCE",
+  "tags": []
+}
